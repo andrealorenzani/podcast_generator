@@ -38,6 +38,21 @@ def fetch(model):
     return folder
 
 
+class Recogniser:
+    """Writes down what is said in a recording, on the processor of the laptop."""
+
+    def __init__(self):
+        from faster_whisper import WhisperModel
+
+        self.model = WhisperModel(
+            fetch("Systran/faster-whisper-base"), device="cpu", compute_type="int8"
+        )
+
+    def hear(self, path, language):
+        segments, _ = self.model.transcribe(path, language=language)
+        return " ".join(segment.text.strip() for segment in segments)
+
+
 class Voice:
     """One loaded voice. `request` is the load message of the app."""
 

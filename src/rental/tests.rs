@@ -4,7 +4,7 @@
 use super::*;
 use crate::cost::{Limits, Needs, Purpose, QuoteBook, QuoteRequest, RentalInput};
 use crate::settings::ModelSize;
-use crate::testkit::{FakeCloud, FakeShells, FakeSystem, TestMonitor, offer};
+use crate::testkit::{FakeCloud, FakeShells, FakeSystem, RemoteBehaviour, TestMonitor, offer};
 
 struct World {
     tmp: tempfile::TempDir,
@@ -96,7 +96,7 @@ impl World {
     }
 
     /// A machine rented by an earlier run of the app.
-    fn left_behind(&self, destroy_when_done: bool) -> Record {
+    fn left_behind(&self) -> Record {
         let job = Uuid::new_v4();
         let mut record = Record {
             job,
@@ -105,7 +105,8 @@ impl World {
             started: self.system.now(),
             max_hours: 6.0,
             estimate: 1.0,
-            destroy_when_done,
+            window_hours: 3.0,
+            ready_at: None,
             uploaded: true,
             finished: false,
             task: task(),
@@ -187,7 +188,7 @@ fn the_rental_is_on_disk_while_the_machine_exists() {
 fn a_resumed_rental_destroys_the_machine_only_when_nothing_can_be_lost() {
     // The connection fails: the machine may hold the results, so it stays.
     let broken = world();
-    let record = broken.left_behind(true);
+    let record = broken.left_behind();
     let result: Result<()> =
         broken
             .rental()
@@ -202,7 +203,7 @@ fn a_resumed_rental_destroys_the_machine_only_when_nothing_can_be_lost() {
 
     // Success: destroyed and settled.
     let good = world();
-    let record = good.left_behind(true);
+    let record = good.left_behind();
     good.rental()
         .resume(record, &good.folder(), &TestMonitor::default(), |_| Ok(()))
         .unwrap();
@@ -211,7 +212,7 @@ fn a_resumed_rental_destroys_the_machine_only_when_nothing_can_be_lost() {
 
     // The owner presses Stop and destroy.
     let cancelled = world();
-    let record = cancelled.left_behind(true);
+    let record = cancelled.left_behind();
     let result =
         cancelled
             .rental()
@@ -223,7 +224,7 @@ fn a_resumed_rental_destroys_the_machine_only_when_nothing_can_be_lost() {
 
     // Past the time limit there is nothing to wait for.
     let late = world();
-    let record = late.left_behind(true);
+    let record = late.left_behind();
     late.system.advance(7 * 3600);
     let result = late
         .rental()
@@ -234,19 +235,203 @@ fn a_resumed_rental_destroys_the_machine_only_when_nothing_can_be_lost() {
     assert!(late.cloud.running().is_empty());
 }
 
-// covers: REQ-090, REQ-092
+// covers: REQ-090, REQ-103, REQ-102, REQ-081
 #[test]
-fn the_machine_is_kept_after_success_only_if_the_owner_chose_so() {
+fn machine_destroyed_after_verified_download() {
     let world = world();
-    let record = world.left_behind(false);
-    let monitor = TestMonitor::default();
+    let bundle = world.bundle();
+    let here = world.tmp.path().join("here");
+    world
+        .run(&TestMonitor::default(), |session| {
+            session.start(&bundle)?;
+            session.follow()?;
+            session.download("/workspace/job/out", &here)?;
+            // Still there while the files were being checked.
+            assert_eq!(world.cloud.running().len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    assert!(here.join("status.json").is_file());
+    assert!(world.cloud.running().is_empty());
+    assert!(Record::load(&world.folder()).is_err());
+    assert!(!world.ledger.entries().unwrap()[0].lost);
+}
+
+// covers: REQ-012, REQ-103, REQ-102, REQ-104
+#[test]
+fn machine_kept_when_download_check_fails_until_window() {
+    let world = world();
+    world.shells.set(RemoteBehaviour {
+        damaged_downloads: usize::MAX,
+        ..Default::default()
+    });
+    let bundle = world.bundle();
+    let here = world.tmp.path().join("here");
+    let download = |session: &Session| {
+        session.follow()?;
+        session.download("/workspace/job/out", &here)
+    };
+    let error = world
+        .run(&TestMonitor::default(), |session| {
+            session.start(&bundle)?;
+            download(session)
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("still rented"), "{error}");
+    assert!(error.contains("180 more minutes at most"), "{error}");
+    assert_eq!(world.cloud.running().len(), 1);
+    // Trying again within the wait changes nothing.
+    world.system.advance(3600);
+    let record = Record::load(&world.folder()).unwrap();
+    let error = world
+        .rental()
+        .resume(record, &world.folder(), &TestMonitor::default(), download)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("120 more minutes at most"), "{error}");
+    assert_eq!(world.cloud.running().len(), 1);
+    // Once the wait is over the machine goes, and the owner is told.
+    world.system.advance(2 * 3600 + 1);
+    let record = Record::load(&world.folder()).unwrap();
+    let error = world
+        .rental()
+        .resume(record, &world.folder(), &TestMonitor::default(), download)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("results are lost"), "{error}");
+    assert!(world.cloud.running().is_empty());
+    assert!(world.ledger.entries().unwrap()[0].lost);
+}
+
+// covers: REQ-104, REQ-106
+#[test]
+fn download_cut_at_window_end_is_reported() {
+    let world = world();
+    let error = fails_after_the_job(&world, &TestMonitor::default(), || {
+        world.system.advance(4 * 3600);
+        failed("connection reset")
+    })
+    .to_string();
+    assert!(error.contains("connection reset"), "{error}");
+    assert!(error.contains("download stopped"), "{error}");
+    assert!(world.cloud.running().is_empty());
+    let entry = world.ledger.entries().unwrap().remove(0);
+    assert!(entry.lost);
+    // Three hours of waiting at 0.5 USD: nothing is paid after the machine ended.
+    assert!(
+        (entry.spent.unwrap() - 1.5).abs() < 0.01,
+        "{:?}",
+        entry.spent
+    );
+}
+
+// covers: REQ-104, REQ-092
+#[test]
+fn the_wait_counts_from_when_the_job_ended_not_from_when_it_is_seen() {
+    let world = world();
+    // The laptop was off for the first hour and a half after the job ended.
+    world.shells.set(RemoteBehaviour {
+        ready_age: 5400,
+        ..Default::default()
+    });
+    world.system.advance(10);
+    let mut record = world.left_behind();
+    record.started -= 2 * 3600;
+    record.save(&world.folder()).unwrap();
+    world.shells.finish_status();
+    let error = world
+        .rental()
+        .resume(
+            record,
+            &world.folder(),
+            &TestMonitor::default(),
+            |session| {
+                session.follow()?;
+                Err::<(), _>(failed("connection reset"))
+            },
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("90 more minutes at most"), "{error}");
+    let record = Record::load(&world.folder()).unwrap();
+    assert_eq!(record.deadline(), world.system.now() + 5400);
+    // The whole wait is given even when it ends after the time limit.
+    let mut near = record.clone();
+    near.max_hours = 2.5;
+    assert_eq!(near.deadline(), world.system.now() + 5400);
+    assert!(near.deadline() > near.started + 9000);
+}
+
+// covers: REQ-104, REQ-012, REQ-092
+#[test]
+fn a_finished_machine_waits_the_whole_time_beyond_the_time_limit() {
+    let world = world();
+    // The job ended just before the six hours; the app is opened an hour later.
+    world.shells.set(RemoteBehaviour {
+        ready_age: 3600,
+        ..Default::default()
+    });
+    let record = world.left_behind();
+    world.system.advance(7 * 3600);
+    // Not yet heard from: it cannot be given up.
+    let error = world
+        .rental()
+        .resume(record, &world.folder(), &TestMonitor::default(), |_| {
+            Err::<(), _>(failed("connection reset"))
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("120 more minutes at most"), "{error}");
+    assert_eq!(world.cloud.running().len(), 1);
+    // Heard from: two of the three hours are left, though the time limit has passed.
+    world.shells.finish_status();
+    let record = Record::load(&world.folder()).unwrap();
+    let error = world
+        .rental()
+        .resume(
+            record,
+            &world.folder(),
+            &TestMonitor::default(),
+            |session| {
+                session.follow()?;
+                session.check()?;
+                Err::<(), _>(failed("connection reset"))
+            },
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("120 more minutes at most"), "{error}");
+    assert_eq!(world.cloud.running().len(), 1);
+    // And it can still be downloaded.
+    let record = Record::load(&world.folder()).unwrap();
     world
         .rental()
-        .resume(record, &world.folder(), &monitor, |_| Ok(()))
+        .resume(record, &world.folder(), &TestMonitor::default(), |_| Ok(()))
         .unwrap();
-    assert_eq!(world.cloud.running().len(), 1);
-    assert!(Record::load(&world.folder()).unwrap().finished);
-    assert!(monitor.logs().iter().any(|l| l.contains("kept")));
+    assert!(world.cloud.running().is_empty());
+    // Paid up to now, beyond the time limit.
+    assert!((world.spent().unwrap() - 3.5).abs() < 0.01);
+}
+
+// covers: REQ-011, REQ-013
+#[test]
+fn a_job_still_running_at_the_time_limit_is_stopped() {
+    let world = world();
+    world.shells.set(RemoteBehaviour {
+        stall: true,
+        ..Default::default()
+    });
+    let bundle = world.bundle();
+    let error = world
+        .run(&TestMonitor::default(), |session| {
+            session.start(&bundle)?;
+            world.system.advance(6 * 3600);
+            session.follow().map(|_| ())
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("maximum run time"), "{error}");
+    assert!(world.cloud.running().is_empty());
 }
 
 // covers: REQ-012
@@ -286,7 +471,9 @@ fn a_run_stops_at_the_time_limit() {
     assert!(result.unwrap_err().to_string().contains("maximum run time"));
     assert!(world.cloud.running().is_empty());
     // The same limit is given to the timer on the instance.
-    assert!(world.cloud.last_onstart().contains("sleep 21600;"));
+    assert!(world.cloud.last_onstart().contains("+ 21600))"));
+    // And the wait for the download, three hours unless the owner says otherwise.
+    assert!(world.cloud.last_onstart().contains("ready + 10800"));
 }
 
 // covers: REQ-012, REQ-014
@@ -343,13 +530,13 @@ fn a_machine_that_never_starts_is_destroyed() {
 // covers: REQ-027, REQ-013, REQ-002
 #[test]
 fn the_start_script_has_the_one_off_key_and_the_timer() {
-    let script = onstart("ssh-ed25519 AAAAC3Nza+/x= voice-podcast", 3600).unwrap();
+    let script = onstart("ssh-ed25519 AAAAC3Nza+/x= voice-podcast", 3600, 7200).unwrap();
     assert!(script.contains("authorized_keys"));
-    assert!(script.contains("sleep 3600;"));
+    assert!(script.contains("+ 3600))") && script.contains("ready + 7200"));
     // The timer uses the key of the instance, never the account key.
     assert!(script.contains("CONTAINER_API_KEY"));
     for bad in ["ssh-ed25519 x'; rm -rf /", "not a key", "ssh-rsa $(x)"] {
-        assert!(onstart(bad, 1).is_err(), "{bad}");
+        assert!(onstart(bad, 1, 1).is_err(), "{bad}");
     }
     assert!(IMAGE.contains("@sha256:"));
 }
@@ -358,15 +545,92 @@ fn the_start_script_has_the_one_off_key_and_the_timer() {
 #[cfg(unix)]
 #[test]
 fn the_start_script_of_the_instance_is_valid_shell_without_our_key() {
-    let script = onstart("ssh-ed25519 AAAAC3Nza+/= voice-podcast", 21_600).unwrap();
+    let script = onstart("ssh-ed25519 AAAAC3Nza+/= voice-podcast", 21_600, 10_800).unwrap();
     let check = std::process::Command::new("sh")
         .args(["-n", "-c", &script])
         .status()
         .unwrap();
     assert!(check.success(), "{script}");
-    assert!(script.contains("sleep 21600") && script.contains("CONTAINER_API_KEY"));
-    assert!(onstart("ssh-ed25519 AAA'; rm -rf / #", 1).is_err());
-    assert!(onstart("not a key", 1).is_err());
+    assert!(script.contains("+ 21600))") && script.contains("CONTAINER_API_KEY"));
+    assert!(onstart("ssh-ed25519 AAA'; rm -rf / #", 1, 1).is_err());
+    assert!(onstart("not a key", 1, 1).is_err());
+}
+
+/// Runs the timer of the instance with a clock that only `sleep` moves, from second
+/// 1000. When the clock reaches `ready.0`, the file of the job gets `ready.1`.
+/// Returns the time at which the instance asked to be destroyed.
+#[cfg(unix)]
+fn timer_destroys_at(max: u64, wait: u64, ready: Option<(u64, &str)>) -> u64 {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("clock"), "1000").unwrap();
+    for (name, body) in [
+        ("date", "cat \"$T/clock\""),
+        (
+            "sleep",
+            "n=$(($(cat \"$T/clock\") + $1)); echo $n > \"$T/clock\"\n\
+             if [ $n -ge \"$READY_AT\" ]; then printf %s \"$READY_TEXT\" > \"$T/ready\"; fi\n\
+             if [ $n -gt 100000 ]; then kill $PPID; fi",
+        ),
+        // The call to Vast.ai; the timer is stopped once it is made.
+        (
+            "python3",
+            "echo \"$2\" > \"$T/call\"; cp \"$T/clock\" \"$T/destroyed\"; kill $PPID",
+        ),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let script = timer_script(max, wait, &dir.join("ready").to_string_lossy());
+    let (at, text) = ready.unwrap_or((1_000_000_000, ""));
+    std::process::Command::new("/bin/sh")
+        .args(["-c", &script])
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        .env("T", dir)
+        .env("READY_AT", at.to_string())
+        .env("READY_TEXT", text)
+        .status()
+        .unwrap();
+    let call = std::fs::read_to_string(dir.join("call")).unwrap();
+    assert!(call.contains("method=\"DELETE\"") && call.contains("CONTAINER_API_KEY"));
+    std::fs::read_to_string(dir.join("destroyed"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+// covers: REQ-102, REQ-104, REQ-013, REQ-012
+#[cfg(unix)]
+#[test]
+fn window_end_destroys_unattended_result() {
+    // Nobody downloads: the machine goes when the wait after the job is over.
+    let at = timer_destroys_at(3600, 600, Some((1300, "1300")));
+    assert!((1900..=1930).contains(&at), "{at}");
+    // The job never ends: the time limit.
+    let at = timer_destroys_at(3600, 600, None);
+    assert!((4600..=4630).contains(&at), "{at}");
+    // The job ends close to the time limit: the whole wait is still given.
+    let at = timer_destroys_at(3600, 600, Some((4300, "4300")));
+    assert!((4900..=4930).contains(&at), "{at}");
+    // Even when it ends between the last look and the limit.
+    let at = timer_destroys_at(3600, 600, Some((4600, "4595")));
+    assert!((5195..=5230).contains(&at), "{at}");
+    // A file that does not hold a time changes nothing.
+    let at = timer_destroys_at(900, 60, Some((1030, "soon")));
+    assert!((1900..=1930).contains(&at), "{at}");
+}
+
+impl World {
+    /// A job ready to be uploaded.
+    fn bundle(&self) -> std::path::PathBuf {
+        let bundle = self.tmp.path().join("bundle");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("job.json"), r#"{"mode":"render","lines":[]}"#).unwrap();
+        bundle
+    }
 }
 
 /// A job that finishes on the machine, after which `then` fails to bring it home.
@@ -375,9 +639,7 @@ fn fails_after_the_job(
     monitor: &TestMonitor,
     then: impl FnOnce() -> Error,
 ) -> Error {
-    let bundle = world.tmp.path().join("bundle");
-    std::fs::create_dir_all(&bundle).unwrap();
-    std::fs::write(bundle.join("job.json"), r#"{"mode":"render","lines":[]}"#).unwrap();
+    let bundle = world.bundle();
     world
         .run(monitor, |session| {
             session.start(&bundle)?;
@@ -398,7 +660,8 @@ fn results_that_could_not_be_downloaded_keep_the_machine_until_the_owner_decides
     assert!(error.contains("connection reset"), "{error}");
     // The owner is told that it bills, and for how long at most.
     assert!(error.contains("keeps billing at 0.50 USD"), "{error}");
-    assert!(error.contains("360 more minutes at most"), "{error}");
+    // The default wait for the download.
+    assert!(error.contains("180 more minutes at most"), "{error}");
     assert_eq!(world.cloud.running().len(), 1);
     assert_eq!(world.spent(), None);
     let record = Record::load(&world.folder()).unwrap();

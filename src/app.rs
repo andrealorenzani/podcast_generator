@@ -11,8 +11,9 @@ mod episodes;
 mod instances;
 mod voices;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use uuid::Uuid;
@@ -64,6 +65,8 @@ pub struct App {
     pub ledger: Ledger,
     pub recorder: Recorder,
     quotes: QuoteBook,
+    /// Rentals whose owner has been told that they are about to end.
+    warned: Mutex<HashSet<(Uuid, bool)>>,
     system: Arc<dyn System>,
     capture: Arc<dyn Capture>,
     engines: Arc<dyn EngineFactory>,
@@ -118,6 +121,7 @@ impl App {
             ledger,
             recorder: Recorder::default(),
             quotes: QuoteBook::default(),
+            warned: Mutex::default(),
             system: parts.system,
             capture: parts.capture,
             engines: parts.engines,
@@ -260,6 +264,7 @@ impl App {
             (Kind::Install, _) => self.install(),
             (Kind::Preview, Some(actor)) => self.preview_actor(actor),
             (Kind::SpeedCheck, _) => self.speed_check(),
+            (Kind::Import, Some(item)) => self.process_import(item),
             (Kind::Training | Kind::CloudRender, _) => Err(refused(
                 "if its machine is still rented, press Reconnect; otherwise start it again from \
                  its popup, where you confirm the price",

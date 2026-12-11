@@ -8,10 +8,11 @@ use std::path::Path;
 use ebur128::{EbuR128, Mode};
 use mp3lame_encoder::{Bitrate, Builder, FlushNoGap, Id3Tag, MonoPcm, Quality};
 
+use super::timeline::Timeline;
 use super::{Audio, resample, write_wav};
 use crate::error::{Result, failed};
 use crate::store::write_atomic;
-use crate::text::Language;
+use crate::text::{Language, Link};
 
 /// Loudness of the finished episode.
 pub const TARGET_LUFS: f64 = -16.0;
@@ -62,20 +63,43 @@ pub fn set_loudness(audio: &mut Audio, target: f64) -> Result<()> {
     Ok(())
 }
 
+/// One sentence to be joined.
+pub struct Clip {
+    pub audio: Audio,
+    /// Silence after it.
+    pub pause_ms: u32,
+    /// Set on the first sentence of a turn: how the turn begins.
+    pub turn_start: Option<Link>,
+}
+
 /// Joins clips in the given order, each followed by its pause, with matching loudness,
-/// and brings the result to the target loudness.
-pub fn assemble(clips: impl IntoIterator<Item = Result<(Audio, u32)>>, rate: u32) -> Result<Audio> {
-    let mut samples = Vec::new();
+/// places the turns that overlap or interrupt, and brings the result to the target
+/// loudness.
+pub fn assemble(clips: impl IntoIterator<Item = Result<Clip>>, rate: u32) -> Result<Audio> {
+    let mut timeline = Timeline::new(rate);
+    let mut turn = Vec::new();
+    let mut link = Link::Sequential;
     let mut pause = 0usize;
     for clip in clips {
-        let (audio, pause_ms) = clip?;
-        let mut audio = resample(&audio, rate)?;
+        let clip = clip?;
+        let mut audio = resample(&clip.audio, rate)?;
         set_loudness(&mut audio, CLIP_LUFS)?;
-        samples.resize(samples.len() + pause, 0.0);
-        samples.append(&mut audio.samples);
-        pause = pause_ms as usize * rate as usize / 1000;
+        match clip.turn_start {
+            Some(next) if !turn.is_empty() => {
+                timeline.add(link, std::mem::take(&mut turn), pause);
+                link = next;
+            }
+            Some(next) => link = next,
+            None => turn.resize(turn.len() + pause, 0.0),
+        }
+        turn.append(&mut audio.samples);
+        pause = clip.pause_ms as usize * rate as usize / 1000;
     }
-    let mut episode = Audio { samples, rate };
+    timeline.add(link, turn, pause);
+    let mut episode = Audio {
+        samples: timeline.finish(),
+        rate,
+    };
     set_loudness(&mut episode, TARGET_LUFS)?;
     Ok(episode)
 }
@@ -152,11 +176,19 @@ mod tests {
     use super::*;
     use crate::testkit::tone;
 
+    fn clip(audio: Audio, pause_ms: u32) -> Clip {
+        Clip {
+            audio,
+            pause_ms,
+            turn_start: Some(Link::Sequential),
+        }
+    }
+
     // covers: REQ-076
     #[test]
     fn the_episode_is_brought_to_minus_16_lufs() {
         for amplitude in [0.02, 0.1, 0.8] {
-            let clips = vec![Ok((tone(3.0, amplitude, 24_000), 300))];
+            let clips = vec![Ok(clip(tone(3.0, amplitude, 24_000), 300))];
             let episode = assemble(clips, 24_000).unwrap();
             let measured = loudness(&episode).unwrap().unwrap();
             assert!((measured - TARGET_LUFS).abs() < 0.5, "{measured}");
@@ -169,8 +201,8 @@ mod tests {
     fn clips_keep_their_order_with_matching_loudness_and_pauses() {
         // A quiet long clip then a loud short one, at different rates.
         let clips = vec![
-            Ok((tone(2.0, 0.05, 24_000), 500)),
-            Ok((tone(1.0, 0.5, 48_000), 900)),
+            Ok(clip(tone(2.0, 0.05, 24_000), 500)),
+            Ok(clip(tone(1.0, 0.5, 48_000), 900)),
         ];
         let episode = assemble(clips, 24_000).unwrap();
         assert!(

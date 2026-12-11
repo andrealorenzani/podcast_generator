@@ -122,10 +122,10 @@ Project skills go in `.claude/skills/<name>/SKILL.md`.
 Local coverage needs `cargo install cargo-llvm-cov` and `rustup component add llvm-tools-preview`.
 
 ## Hooks and settings
-`.claude/settings.json`: `permissions.deny: ["Edit(releases/**)", "Write(releases/**)"]` — no agent can edit frozen release snapshots. A `PreToolUse` hook on `Bash` runs `scripts/memory-guard.sh`, which blocks builds and tests started without the memory limit.
+`.claude/settings.json`: `permissions.deny: ["Edit(releases/**)", "Write(releases/**)"]` — no agent can edit frozen release snapshots. Further deny rules keep agents away from the stored Vast.ai key: reading `vast.key` (the data folder's fallback file) or the files of the system keyring, shell commands that name those paths, and `secret-tool`. They stop ordinary access, not every possible way of reading a file from a program. A `PreToolUse` hook on `Bash` runs `scripts/memory-guard.sh`, which blocks builds and tests started without the memory limit.
 
 ## Repository
-- Remote `origin`: `https://github.com/{{REPO_SLUG}}`, default branch `main`.
+- Remote `origin`: `https://github.com/andrealorenzani/podcast_generator`, default branch `main`.
 
 ## Where things live
 ```
@@ -159,3 +159,4 @@ Never cloned: sources, `Cargo.*`, `README.md`, release snapshots, sub-documents,
 ## Workflow history
 - 2026-12-07 — the whole suite runs only as the final gate after the last documentation step (fixed and rerun until it passes), specific tests before; every build and test runs under a memory limit
 - 2026-12-11 — cloned from /home/andrea/workspace/contract_broker
+- 2026-12-11 — agents are denied reading the stored Vast.ai key and the system keyring; the repository address is filled in; `.claude/settings.json` is now a template in the clone

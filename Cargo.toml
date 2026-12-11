@@ -1,6 +1,6 @@
 [package]
 name = "podcast_generator"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-only"
@@ -9,14 +9,13 @@ description = "Local app that turns a written dialogue into a podcast with clone
 publish = false
 
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["multipart"] }
 cpal = "0.18.2"
 dirs = "7.0.0"
 ebur128 = "0.1.11"
 flate2 = "1"
 hound = "3.5.1"
-keepawake = "0.6.1"
-keyring = "4.2.0"
+keyring-core = "1.0.0"
 mp3lame-encoder = "0.3.0"
 notify-rust = "4.19.0"
 open = "5.4.5"
@@ -29,6 +28,7 @@ secrecy = "0.10.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
 sysinfo = "0.40.5"
 tar = "0.4.46"
 thiserror = "2.0.21"
@@ -37,7 +37,20 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
+# The system keyring differs per system. On Linux it goes through libdbus, as does
+# blocking automatic sleep (the build needs libdbus-1-dev).
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+dbus = "0.9.12"
+dbus-secret-service-keyring-store = { version = "1.1.0", features = ["crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = "1"
+
 [dev-dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["multipart"] }
 tempfile = "3.27.0"
 
 # The tests process half an hour of audio sample by sample: unoptimised they take

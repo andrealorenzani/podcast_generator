@@ -145,7 +145,7 @@ pub fn list_sets(data: &DataDir) -> Result<Vec<RecordingSet>> {
     Ok(out)
 }
 
-fn language_dir(data: &DataDir, id: Uuid, language: Language) -> PathBuf {
+pub(crate) fn language_dir(data: &DataDir, id: Uuid, language: Language) -> PathBuf {
     data.recording(id).join(language.code())
 }
 
@@ -204,6 +204,9 @@ fn register(
         seconds: audio.seconds(),
         warnings: take_warnings(&analyse(audio)),
     };
+    // The recorder and an import may add takes at the same time.
+    static LIST: Mutex<()> = Mutex::new(());
+    let _list = LIST.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = takes(data, id, language)?;
     all.push(take.clone());
     write_json(&language_dir(data, id, language).join("takes.json"), &all)?;
@@ -225,6 +228,25 @@ pub fn save_take(
     let file = next_file(&folder, &takes(data, id, language)?, &sentence.id);
     write_wav(&folder.join(&file), audio, 24)?;
     register(data, id, language, sentence, file, audio)
+}
+
+/// Moves a 48 kHz clip that is already on disk (an imported recording) among the takes
+/// of a sentence. It is checked like any other take.
+pub fn adopt_take(
+    data: &DataDir,
+    id: Uuid,
+    language: Language,
+    sentence: &str,
+    clip: &Path,
+) -> Result<Take> {
+    load_set(data, id)?;
+    let sentence = find_sentence(language, sentence)?;
+    let audio = read_wav(clip)?;
+    let folder = language_dir(data, id, language);
+    create_private_dir(&folder)?;
+    let file = next_file(&folder, &takes(data, id, language)?, &sentence.id);
+    fs::rename(clip, folder.join(&file))?;
+    register(data, id, language, sentence, file, &audio)
 }
 
 /// Adds the take that the recorder has written to disk.

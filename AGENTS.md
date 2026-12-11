@@ -6,7 +6,7 @@ The full description of the workflow lives in `docs/workflow.md`; read it before
 ## Project
 - `podcast_generator` — a Rust project (edition 2024, always the latest stable Rust). Version source of truth: `Cargo.toml` (`version`).
 - License: GPL-3.0 (`LICENSE`). Author and owner: Andrea Lorenzani.
-- Repository: `https://github.com/{{REPO_SLUG}}`.
+- Repository: `https://github.com/andrealorenzani/podcast_generator`.
 
 ## Agents and the documents they own
 | Agent | Color | Private notes (AI-only, owner only) | Human-readable doc |

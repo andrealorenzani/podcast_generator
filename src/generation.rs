@@ -14,14 +14,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::audio::check::generation_flags;
-use crate::audio::export::{assemble, export};
+use crate::audio::export::{Clip, assemble, export};
 use crate::audio::{Audio, MODEL_SAMPLE_RATE, read_wav, write_wav};
 use crate::engine::{EngineFactory, TtsEngine, VoiceSpec};
 use crate::error::{Error, Result, invalid, refused};
 use crate::jobs::Monitor;
 use crate::store::{read_json, sha256_hex, write_json};
-use crate::text::Language;
 use crate::text::split::Segment;
+use crate::text::{Language, Link};
 
 /// A suspicious clip is generated at most this many times.
 const MAX_ATTEMPTS: u64 = 3;
@@ -60,6 +60,9 @@ pub struct Line {
     pub actor_id: Uuid,
     pub text: String,
     pub pause_ms: u32,
+    /// Set on the first line of a turn: how the turn begins.
+    #[serde(default)]
+    pub turn_start: Option<Link>,
     pub key: String,
     pub seed: u64,
     pub state: LineState,
@@ -171,6 +174,7 @@ pub fn plan(
                 actor_id: voice.actor_id,
                 text: segment.text.clone(),
                 pause_ms: segment.pause_ms,
+                turn_start: segment.turn_start,
                 key,
                 seed,
                 state: LineState::Pending,
@@ -310,10 +314,13 @@ pub fn assemble_episode(manifest: &Manifest, folder: &Path, title: &str) -> Resu
             "some lines are not generated yet: encode the episode first",
         ));
     }
-    let clips = manifest
-        .lines
-        .iter()
-        .map(|line| Ok((read_wav(&clip_path(folder, &line.key))?, line.pause_ms)));
+    let clips = manifest.lines.iter().map(|line| {
+        Ok(Clip {
+            audio: read_wav(&clip_path(folder, &line.key))?,
+            pause_ms: line.pause_ms,
+            turn_start: line.turn_start,
+        })
+    });
     let episode = assemble(clips, MODEL_SAMPLE_RATE)?;
     export(&episode, title, manifest.language, &folder.join("out"))?;
     Ok(episode.seconds())
@@ -350,6 +357,7 @@ mod tests {
             actor: actor.to_string(),
             text: text.to_string(),
             pause_ms: 200,
+            turn_start: Some(Link::Sequential),
         })
         .collect()
     }
@@ -381,6 +389,36 @@ mod tests {
         assert!(seconds > 6.0);
         assert!(tmp.path().join("out/episode.mp3").is_file());
         assert!(tmp.path().join("out/notes.txt").is_file());
+    }
+
+    // covers: REQ-096, REQ-097, REQ-072
+    #[test]
+    fn episode_with_overlap_is_shorter_and_keeps_clips() {
+        let tmp = tempfile::tempdir().unwrap();
+        let voices = voices();
+        let engines = FakeEngines::default();
+        let monitor = TestMonitor::default();
+        let mut manifest = plan(&segments(), &voices, Language::En, None, tmp.path()).unwrap();
+        render_pending(&mut manifest, tmp.path(), &voices, &engines, &monitor).unwrap();
+        let sequential = assemble_episode(&manifest, tmp.path(), "t").unwrap();
+        // The owner adds marks: the sentences are the same, so no clip is made again.
+        let mut marked = segments();
+        marked[1].turn_start = Some(Link::Overlap);
+        marked[3].turn_start = Some(Link::Interrupt);
+        let again = plan(&marked, &voices, Language::En, Some(&manifest), tmp.path()).unwrap();
+        assert_eq!(again.pending(), 0);
+        let overlapped = assemble_episode(&again, tmp.path(), "t").unwrap();
+        // Each marked turn saves half of the turn before it, and its pause.
+        let clip = |i: usize| {
+            read_wav(&clip_path(tmp.path(), &again.lines[i].key))
+                .unwrap()
+                .seconds()
+        };
+        let saved = clip(0) / 2.0 + clip(2) / 2.0 + 0.4;
+        assert!(
+            (sequential - overlapped - saved).abs() < 0.05,
+            "{sequential} {overlapped} {saved}"
+        );
     }
 
     // covers: REQ-073, REQ-082

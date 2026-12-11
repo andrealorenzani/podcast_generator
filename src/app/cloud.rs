@@ -41,24 +41,25 @@ impl CloudProvider for VastProvider {
     }
 }
 
-pub const UPLOAD_NOTICE: &str = "Your recordings (and, for cloud rendering, your voice model and \
-the episode text) are copied to a computer run by a third party. They are removed when the \
-machine is destroyed, but the host may keep a copy.";
+pub const UPLOAD_NOTICE: &str = "Your recordings, and for cloud rendering and training your voice \
+model (with the episode text when rendering), are copied to a computer run by a third party. The \
+trained model or the episode audio stays there until this computer has downloaded it. Everything \
+is removed when the machine is destroyed, but the host may keep a copy.";
 const PREPAID_REMINDER: &str =
     "Vast.ai is prepaid: add only a small credit and keep auto top-up off.";
 
-const KEEP_NOTICE: &str = "You chose to keep the machine after the download: it costs money \
-until you destroy it from the list of rented machines, or until its time limit.";
 const TRIAL_ADVICE: &str = "You have not run the short trial yet. It costs little and checks the \
 whole chain before the long training.";
 
-fn timer_notice(hours: f64) -> String {
+fn timer_notice(max_hours: f64, wait_hours: f64) -> String {
     format!(
-        "A timer on the rented machine destroys it after {hours} hours, even if this laptop is off; \
-         results not downloaded by then are lost with it. If a download fails, the machine is \
-         kept and billed until you retry, destroy it, or this timer does. The timer relies on the key Vast.ai gives \
-         each machine; this has not yet been confirmed on the live service, so check your Vast.ai \
-         page after an interrupted job."
+        "The machine is destroyed as soon as this computer has downloaded and checked the results. \
+         If this computer is off, the app is closed or the download fails when the job ends, the \
+         machine waits {wait_hours} hours, billed, and then destroys itself: results not \
+         downloaded by then are lost. A job not finished after {max_hours} hours is stopped and \
+         its machine destroyed. A timer on the machine does this with the key Vast.ai gives each \
+         machine; this has not yet been confirmed on the live service, so check your Vast.ai page \
+         after an interrupted job."
     )
 }
 
@@ -190,7 +191,8 @@ impl App {
     ) -> Result<Quote> {
         let offer = pick(&self.search(&request.rental)?, &request.rental)?;
         notices.push(UPLOAD_NOTICE.to_string());
-        notices.push(timer_notice(request.rental.max_hours));
+        let rental = &request.rental;
+        notices.push(timer_notice(rental.max_hours, rental.wait_hours));
         self.quotes.issue(
             QuoteRequest {
                 purpose,
@@ -299,9 +301,6 @@ impl App {
         let mut notices = Vec::new();
         if !plan.trial && !report.trial_passed {
             notices.push(TRIAL_ADVICE.to_string());
-        }
-        if !plan.destroy_after_download {
-            notices.push(KEEP_NOTICE.to_string());
         }
         if request.hours > request.rental.max_hours {
             notices.push(format!(

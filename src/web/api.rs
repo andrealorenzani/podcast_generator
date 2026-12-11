@@ -6,7 +6,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::multipart::{Multipart, MultipartError};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -21,6 +22,7 @@ use crate::app::App;
 use crate::cost::RentalInput;
 use crate::episode::EpisodeChange;
 use crate::error::{Error, Result};
+use crate::imports;
 use crate::recording::Subject;
 use crate::settings::SettingsChange;
 use crate::store::parse_id;
@@ -153,6 +155,26 @@ pub(super) fn routes() -> Router<Server> {
         .route("/voices/import", post(import_voice))
         .route("/voices/{id}", delete(remove_voice))
         .route("/voices/{id}/export", post(export_voice))
+        .route("/voices/{id}/missing", get(missing_list))
+        .route(
+            "/voices/{id}/imports/{lang}",
+            get(imported)
+                .post(upload_import)
+                .layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
+        )
+        .route("/voices/{id}/imports/{lang}/{item}", delete(discard_import))
+        .route(
+            "/voices/{id}/imports/{lang}/{item}/process",
+            post(process_import),
+        )
+        .route(
+            "/voices/{id}/imports/{lang}/{item}/assign",
+            post(assign_import),
+        )
+        .route(
+            "/voices/{id}/imports/{lang}/{item}/audio",
+            get(import_audio),
+        )
         .route("/jobs", get(jobs))
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/cancel", post(cancel_job))
@@ -161,6 +183,8 @@ pub(super) fn routes() -> Router<Server> {
         .route("/instances/{id}/destroy", post(destroy_instance))
         .route("/catch-up", post(catch_up))
         .route("/costs", get(costs))
+        .route("/lost", get(lost))
+        .route("/lost/{job}/dismiss", post(dismiss_lost))
 }
 
 async fn state(State(s): State<Server>) -> Answer {
@@ -260,6 +284,8 @@ async fn parse(State(s): State<Server>, Json(input): Json<TextInput>) -> Answer 
         let seconds = parsed.estimated_seconds();
         let mut value = serde_json::to_value(&parsed)?;
         value["estimated_seconds"] = json!(seconds);
+        value["overlaps"] = json!(parsed.count(text::Link::Overlap));
+        value["interruptions"] = json!(parsed.count(text::Link::Interrupt));
         Ok(value)
     })
     .await
@@ -452,6 +478,117 @@ async fn level(State(s): State<Server>) -> Answer {
 
 async fn stop_recording(State(s): State<Server>) -> Answer {
     call(&s, |app| app.stop_recording()).await
+}
+
+/// Room for the largest recording and the wrapping of the form.
+const IMPORT_BODY_LIMIT: usize = imports::MAX_UPLOAD_BYTES as usize + 64 * 1024;
+
+async fn missing_list(State(s): State<Server>, Path(voice): Path<String>) -> Audio {
+    let voice = id(&voice)?;
+    let text = blocking(&s, move |app| app.missing_list(voice)).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"to-record.txt\"",
+            ),
+        ],
+        text,
+    )
+        .into_response())
+}
+
+async fn imported(State(s): State<Server>, Path((set, lang)): Path<(String, String)>) -> Answer {
+    let (set, lang) = (id(&set)?, language(&lang)?);
+    call(&s, move |app| app.imported(set, lang)).await
+}
+
+fn broken_upload(error: MultipartError) -> ApiError {
+    ApiError(crate::error::invalid(
+        if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            "the file is larger than 512 MB: split it into smaller files".to_string()
+        } else {
+            format!("the upload failed: {}", error.body_text())
+        },
+    ))
+}
+
+/// Receives one audio file, a piece at a time, and starts processing it.
+async fn upload_import(
+    State(s): State<Server>,
+    Path((set, lang)): Path<(String, String)>,
+    mut form: Multipart,
+) -> Answer {
+    let (set, lang) = (id(&set)?, language(&lang)?);
+    let mut field = form
+        .next_field()
+        .await
+        .map_err(broken_upload)?
+        .ok_or_else(|| ApiError(crate::error::invalid("choose an audio file")))?;
+    let name = field.file_name().unwrap_or("recording").to_string();
+    let mut upload = blocking(&s, move |app| app.begin_import(set, lang)).await?;
+    while let Some(chunk) = field.chunk().await.map_err(broken_upload)? {
+        upload = blocking(&s, move |_| {
+            upload.write(&chunk)?;
+            Ok(upload)
+        })
+        .await?;
+    }
+    call(&s, move |app| {
+        let item = upload.finish(&name)?;
+        app.process_import(item.id)
+    })
+    .await
+}
+
+type ImportPath = Path<(String, String, String)>;
+
+fn import_ids(
+    (set, lang, item): (String, String, String),
+) -> std::result::Result<(Uuid, Language, Uuid), ApiError> {
+    Ok((id(&set)?, language(&lang)?, id(&item)?))
+}
+
+async fn process_import(State(s): State<Server>, Path(path): ImportPath) -> Answer {
+    let (_, _, item) = import_ids(path)?;
+    call(&s, move |app| app.process_import(item)).await
+}
+
+#[derive(Deserialize)]
+struct Assignment {
+    sentence: String,
+}
+
+async fn assign_import(
+    State(s): State<Server>,
+    Path(path): ImportPath,
+    Json(body): Json<Assignment>,
+) -> Answer {
+    let (set, lang, item) = import_ids(path)?;
+    call(&s, move |app| {
+        app.assign_import(set, lang, item, &body.sentence)
+    })
+    .await
+}
+
+async fn discard_import(State(s): State<Server>, Path(path): ImportPath) -> Answer {
+    let (set, lang, item) = import_ids(path)?;
+    call(&s, move |app| app.discard_import(set, lang, item)).await
+}
+
+async fn import_audio(State(s): State<Server>, Path(path): ImportPath) -> Audio {
+    let (set, lang, item) = import_ids(path)?;
+    file(&s, None, move |app| app.import_audio(set, lang, item)).await
+}
+
+async fn lost(State(s): State<Server>) -> Answer {
+    call(&s, |app| app.lost_results()).await
+}
+
+async fn dismiss_lost(State(s): State<Server>, Path(job): Path<String>) -> Answer {
+    let job = id(&job)?;
+    call(&s, move |app| app.dismiss_lost(job)).await
 }
 
 fn language(code: &str) -> std::result::Result<Language, ApiError> {

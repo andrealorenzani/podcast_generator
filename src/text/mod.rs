@@ -54,6 +54,44 @@ pub enum Format {
     Xml,
 }
 
+/// How a turn begins with respect to the one before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Link {
+    /// After the previous turn has ended.
+    #[default]
+    Sequential,
+    /// While the previous turn is still speaking.
+    Overlap,
+    /// Cutting the previous turn off.
+    Interrupt,
+}
+
+/// The marks of plain text and YAML, at the start of what a turn says.
+const MARKS: [(&str, Link); 2] = [
+    ("[overlap]", Link::Overlap),
+    ("[interrupt]", Link::Interrupt),
+];
+
+/// Removes the marks at the start of `text` and returns them.
+fn take_marks(text: &mut String) -> Vec<Link> {
+    let mut found = Vec::new();
+    let mut rest = text.as_str();
+    while let Some((mark, link)) = MARKS.iter().find(|(mark, _)| {
+        rest.get(..mark.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(mark))
+    }) {
+        if !found.contains(link) {
+            found.push(*link);
+        }
+        rest = rest[mark.len()..].trim_start();
+    }
+    *text = rest.to_string();
+    found
+}
+
+const BOTH_MARKS: &str = "a turn either overlaps or interrupts: keep only one of the two marks";
+
 /// One actor speaking.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Turn {
@@ -61,6 +99,7 @@ pub struct Turn {
     pub paragraphs: Vec<String>,
     /// 1-based line where the turn starts.
     pub line: usize,
+    pub link: Link,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -88,6 +127,11 @@ pub struct Parsed {
 }
 
 impl Parsed {
+    /// How many turns begin in this way.
+    pub fn count(&self, link: Link) -> usize {
+        self.turns.iter().filter(|t| t.link == link).count()
+    }
+
     pub fn has_errors(&self) -> bool {
         self.diagnostics
             .iter()
@@ -111,7 +155,17 @@ impl Parsed {
 struct Builder {
     turns: Vec<Turn>,
     diagnostics: Vec<Diagnostic>,
-    open: Option<(String, usize, Vec<Vec<String>>)>,
+    open: Option<Open>,
+    /// The format writes overlaps and interruptions inside the text.
+    text_marks: bool,
+}
+
+/// The turn being read.
+struct Open {
+    actor: String,
+    line: usize,
+    link: Link,
+    paragraphs: Vec<Vec<String>>,
 }
 
 impl Builder {
@@ -134,7 +188,19 @@ impl Builder {
 
     fn start(&mut self, actor: &str, line: usize) {
         self.finish();
-        self.open = Some((actor.to_string(), line, vec![Vec::new()]));
+        self.open = Some(Open {
+            actor: actor.to_string(),
+            line,
+            link: Link::default(),
+            paragraphs: vec![Vec::new()],
+        });
+    }
+
+    /// Marks the open turn, for the formats that do it outside the text.
+    fn link(&mut self, link: Link) {
+        if let Some(open) = &mut self.open {
+            open.link = link;
+        }
     }
 
     fn is_open(&self) -> bool {
@@ -143,30 +209,48 @@ impl Builder {
 
     /// Adds a line of text to the open turn.
     fn text(&mut self, text: &str) {
-        if let Some((_, _, paragraphs)) = &mut self.open
-            && let Some(last) = paragraphs.last_mut()
+        if let Some(open) = &mut self.open
+            && let Some(last) = open.paragraphs.last_mut()
         {
             last.extend(text.split_whitespace().map(str::to_string));
         }
     }
 
     fn paragraph_break(&mut self) {
-        if let Some((_, _, paragraphs)) = &mut self.open
-            && paragraphs.last().is_some_and(|p| !p.is_empty())
+        if let Some(open) = &mut self.open
+            && open.paragraphs.last().is_some_and(|p| !p.is_empty())
         {
-            paragraphs.push(Vec::new());
+            open.paragraphs.push(Vec::new());
         }
     }
 
     fn finish(&mut self) {
-        let Some((actor, line, paragraphs)) = self.open.take() else {
+        let Some(Open {
+            actor,
+            line,
+            mut link,
+            paragraphs,
+        }) = self.open.take()
+        else {
             return;
         };
-        let paragraphs: Vec<String> = paragraphs
+        let mut paragraphs: Vec<String> = paragraphs
             .into_iter()
             .filter(|p| !p.is_empty())
             .map(|p| p.join(" "))
             .collect();
+        if self.text_marks
+            && let Some(first) = paragraphs.first_mut()
+        {
+            let marks = take_marks(first);
+            if marks.len() > 1 {
+                self.error(line, BOTH_MARKS);
+            }
+            if let Some(mark) = marks.first() {
+                link = *mark;
+            }
+            paragraphs.retain(|p| !p.is_empty());
+        }
         if paragraphs.is_empty() {
             self.warning(
                 line,
@@ -177,6 +261,7 @@ impl Builder {
                 actor,
                 paragraphs,
                 line,
+                link,
             });
         }
     }
@@ -220,7 +305,10 @@ pub fn detect(text: &str) -> Format {
 /// Reads the text. `format` overrides detection. Never fails: problems become diagnostics.
 pub fn parse(text: &str, format: Option<Format>, actors: &[String]) -> Parsed {
     let format = format.unwrap_or_else(|| detect(text));
-    let mut builder = Builder::default();
+    let mut builder = Builder {
+        text_marks: format != Format::Xml,
+        ..Default::default()
+    };
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.len() > MAX_TEXT_BYTES {
         builder.error(1, "the text is larger than 1 MB: split the episode");
@@ -232,6 +320,14 @@ pub fn parse(text: &str, format: Option<Format>, actors: &[String]) -> Parsed {
         }
     }
     builder.finish();
+    if let Some(first) = builder.turns.first()
+        && first.link != Link::Sequential
+    {
+        builder.error(
+            first.line,
+            "the first turn has nobody to overlap or interrupt: delete the mark",
+        );
+    }
     if builder.turns.len() > MAX_TURNS {
         builder.turns.truncate(MAX_TURNS);
         builder.error(1, "more than 5000 turns: split the episode");

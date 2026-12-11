@@ -1,7 +1,11 @@
 {
   "permissions": {
     "deny": [
-      "Edit(releases/**)", "Write(releases/**)"
+      "Edit(releases/**)", "Write(releases/**)",
+      "Read(~/.local/share/voice-podcast/vast.key)", "Read(**/vast.key)",
+      "Read(~/.local/share/keyrings/**)",
+      "Bash(*voice-podcast/vast.key*)", "Bash(*.local/share/keyrings*)",
+      "Bash(secret-tool *)"
     ]
   },
   "hooks": {

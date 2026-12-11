@@ -7,6 +7,7 @@
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
@@ -71,9 +72,23 @@ pub trait Keyring: Send + Sync {
 /// The keyring of the operating system (Secret Service, Keychain, Credential Manager).
 pub struct SystemKeyring;
 
+/// Connects the keyring library to the store of this system, once.
+fn open_store() -> std::result::Result<(), String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let store = dbus_secret_service_keyring_store::Store::new();
+    #[cfg(target_os = "macos")]
+    let store = apple_native_keyring_store::keychain::Store::new();
+    #[cfg(windows)]
+    let store = windows_native_keyring_store::Store::new();
+    keyring_core::set_default_store(store.map_err(|e| e.to_string())?);
+    Ok(())
+}
+
 impl SystemKeyring {
-    fn entry() -> std::result::Result<keyring::Entry, String> {
-        keyring::Entry::new("voice-podcast", "vast-api-key").map_err(|e| e.to_string())
+    fn entry() -> std::result::Result<keyring_core::Entry, String> {
+        static STORE: LazyLock<std::result::Result<(), String>> = LazyLock::new(open_store);
+        STORE.clone()?;
+        keyring_core::Entry::new("voice-podcast", "vast-api-key").map_err(|e| e.to_string())
     }
 }
 
@@ -81,7 +96,7 @@ impl Keyring for SystemKeyring {
     fn get(&self) -> std::result::Result<Option<String>, String> {
         match Self::entry()?.get_password() {
             Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -92,7 +107,7 @@ impl Keyring for SystemKeyring {
     }
     fn delete(&self) -> std::result::Result<(), String> {
         match Self::entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.to_string()),
         }
     }

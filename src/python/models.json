@@ -30,6 +30,13 @@
       "model.safetensors": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
     }
   },
+  "Systran/faster-whisper-base": {
+    "revision": "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66",
+    "license": "MIT",
+    "sha256": {
+      "model.bin": "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9"
+    }
+  },
   "Systran/faster-whisper-large-v3": {
     "revision": "edaa852ec7e145841d8ffdb056a99866b5f0a478",
     "license": "MIT",

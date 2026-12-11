@@ -32,10 +32,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
-          tool: cargo-llvm-cov
-      - name: System libraries (sound input)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+          tool: cargo-llvm-cov,cargo-deny
+      - name: System libraries (sound input, D-Bus)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev
       - run: cargo fmt --all --check
+      - name: Licences and advisories of the dependencies
+        run: cargo deny check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: cargo test, with line coverage >= 85% (one instrumented run)
         run: |
@@ -84,9 +86,9 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: System libraries (sound input)
+      - name: System libraries (sound input, D-Bus)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Name the executable
         run: |

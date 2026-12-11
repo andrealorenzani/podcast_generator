@@ -11,7 +11,7 @@ The podcast is meant to earn money, so every model and library shipped must allo
 ## Users
 
 - **Owner (only user in 0.1.0):** Andrea Lorenzani, on one laptop (HP Pavilion 15, Ubuntu 24.04, Intel i7-1065G7 with 4 cores, 15 GiB RAM, no usable GPU, 56 GB free disk at planning time). He records with a professional microphone and an external audio card.
-- Other people, other computers and multi-user use are not planned for 0.1.0.
+- Other people, other computers and multi-user use are not planned.
 
 ## Problems solved
 
@@ -27,9 +27,9 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 | Area | What it does | Document |
 |---|---|---|
 | Local app and settings | One local program with a web page on 127.0.0.1, desktop launcher, key storage, settings, dependency install, local speed check | this file, section Requirements |
-| Cost safety and cloud | Price and time limits, confirmation, destruction of rented machines, leftover check, cloud rendering | [business-cloud.md](business-cloud.md) |
-| Voices | Recording, training on a rented GPU, listen and choose, saved voices, backup, consent | [business-voices.md](business-voices.md) |
-| Editor and episodes | Main window, three text formats, actors, rendering on the laptop, disclosure note | [business-editor.md](business-editor.md) |
+| Cost safety and cloud | Price and time limits, confirmation, destruction of rented machines, leftover check, cloud rendering, download and waiting time of results (0.3.0) | [business-cloud.md](business-cloud.md) |
+| Voices | Recording, recordings made outside the app (0.3.0), training on a rented GPU, listen and choose, saved voices, backup, consent | [business-voices.md](business-voices.md) |
+| Editor and episodes | Main window, three text formats, actors, overlaps and interruptions (0.3.0), rendering on the laptop, disclosure note | [business-editor.md](business-editor.md) |
 
 ## Requirements
 
@@ -48,22 +48,23 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 - **Local first:** generation runs on the laptop by default; cloud rendering is an explicit per-episode choice.
 - **Train once:** generation never starts a training; training runs only when the owner asks (REQ-033 in the voices document).
 - **Model:** Qwen3-TTS 1.7B Base (Italian and English, Apache-2.0) is the first choice; 0.6B is selectable (REQ-006).
-- **Rejected models:** XTTS-v2 (Coqui Public Model License, non-commercial); Piper (not natural enough for the owner). Chatterbox Multilingual (MIT, licence and Italian quality to verify) is the fallback and is **not** built in 0.1.0.
+- **Rejected models:** XTTS-v2 (Coqui Public Model License, non-commercial); Piper (not natural enough for the owner). Chatterbox Multilingual (MIT, licence and Italian quality to verify) is the fallback and is **not** built.
 - **Text formats:** plain text (`Name:`), YAML (`discussion` list) and XML (actor name as tag), all read into the same list of turns.
 - **Actors:** at most 5; each is a voice model or a voice description, never both.
 - **Licence rule:** every shipped model and library must allow commercial use; the licence of the third-party C runtime for local generation is not verified and is an open question (see the roadmap).
 - **Disclosure:** exports carry a note that the voices are synthetic (REQ-079); the legal rules of podcast platforms and of the EU artificial-intelligence regulation are the owner's responsibility and are not checked by the app.
-- **Cost defaults (assumption):** maximum price 0.60 USD per hour, maximum run time 6 hours, spending limit 5 USD per job; all editable in Settings.
+- **Cost defaults (assumption):** maximum price 0.60 USD per hour, maximum run time 6 hours, spending limit 6 USD per job, reserved before each rental as price per hour times maximum run time plus waiting time; all editable in Settings.
 - **Version 0.2.0 (implemented, tested with a fake Vast.ai server only; owner's request):** an emotional recording script with takes written to disk; training and podcast cloud rendering on Vast.ai with every option selectable before the rental and the real cost read from Vast.ai; training questions before each rental; catch-up after the app is closed; idle machines flagged; the key kept off the project. The model size is chosen only at training; cloud rendering uses the voice's own size. Emotions are recorded as training material; per-line emotion control is not in 0.2.0 and a later version may add it. See REQ-085..095 in [business-voices.md](business-voices.md) and [business-cloud.md](business-cloud.md).
+- **Version 0.3.0 (implemented, tested with fakes only; owner's request):** (a) overlapping voices and interruptions in the three text formats (REQ-096..098); (b) training from recordings made outside the app, with the app telling what to record (REQ-099..101); (c) no long-living storage: training results and rendered episodes stay on the rented machine until the owner's laptop downloads and verifies them, then the machine is destroyed at once; each rental asks how long the machine may wait for the download (preset 3 hours), after which it destroys itself (REQ-102..106; REQ-011, 012, 013, 015, 039, 081, 090 and 092 change; a finished machine waits its full waiting time even past the maximum run time). Reason: the owner accepts that the machine keeps billing while it waits, rather than relying on a storage that Vast.ai may not offer.
 
-## Out of scope for 0.1.0
+## Out of scope
 
-- Overlapping speech and interruptions between actors.
 - Several users, accounts, online publishing or podcast hosting.
 - Systems other than Ubuntu 24.04 on the owner's laptop (other platforms may build but are not tested).
 - Chatterbox fallback and any model other than Qwen3-TTS.
 - Legal checks (consent validity, platform disclosure rules).
 - Automatic switching between local and cloud rendering.
+- An explicit cut-point mark for interruptions (the cut is at the middle of the previous turn in 0.3.0).
 
 ## Delivery phases (from the plan)
 
@@ -78,17 +79,19 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 
 Acceptance that tests cannot check: the voice sounds like the owner and natural (owner listens); the dialogue is read correctly; the laptop speed meets REQ-007 on the real machine.
 
-## Known limitations (expected for 0.1.0)
+## Known limitations
 
 - Voice quality and naturalness are judged by listening only.
 - Local speed is unknown until measured on the owner's laptop.
 - Vast.ai behaviour (instance timer, key scopes, host names) is to be confirmed against the live service.
 - Live rentals are not exercised by automated tests.
-- Planned 0.2.0: a training result is lost if its machine is destroyed before the owner downloads it; a machine whose download fails is kept and keeps billing until the owner retries or destroys it, or until the run-time limit ends it; the app warns before that moment.
-- Planned 0.2.0: no per-line emotion control in the editor; the emotions shape the voice only through the training takes.
+- Current (0.2.0): a training result is lost if its machine is destroyed before the owner downloads it; a machine whose download fails is kept and keeps billing until the owner retries or destroys it, or until the run-time limit ends it; the app warns before that moment.
+- Current (0.2.0): no per-line emotion control in the editor; the emotions shape the voice only through the training takes.
+- 0.3.0: results wait on the rented machine for the waiting time chosen per rental (preset 3 hours); a finished machine waits that full time even past the maximum run time; after that the machine destroys itself and unrecovered results are lost.
+- 0.3.0 accepted deviations (owner): overlap lowers the earlier voice only while both voices are heard (REQ-097); a long imported file is cut at its longest pauses (REQ-100); at start-up the app destroys without asking a machine whose results are already downloaded (REQ-014, REQ-092).
 
 ## Sub-documents
 
-- [business-voices.md](business-voices.md): recording, training, saved voices, consent, cost safety and cloud use.
-- [business-cloud.md](business-cloud.md): cost safety, rented machines, leftover check, cloud rendering.
-- [business-editor.md](business-editor.md): main window, text formats, actors, rendering, disclosure.
+- [business-voices.md](business-voices.md): recording, recordings made outside the app, training, saved voices, consent, requirements.
+- [business-cloud.md](business-cloud.md): cost safety, rented machines, download and waiting time of results, leftover check, cloud rendering.
+- [business-editor.md](business-editor.md): main window, text formats, overlaps and interruptions, actors, rendering, disclosure.

@@ -17,14 +17,18 @@ Back to the [architecture overview](architecture.md).
 | Cost | Never more than the spending limit by design; the fake-server tests prove the refusals | REQ-011 |
 | Clip checks | Clips of 3-15 s; peaks around -12 to -6 dBFS (guidance) | REQ-022, REQ-024 |
 | Loudness | About -16 LUFS for the joined episode | REQ-076 |
+| Overlap assembly (0.3.0) | One hour of episode mixed in under 30 s on the laptop; one clip plus the output buffer in memory [estimate] | REQ-096, REQ-097 |
+| Import (0.3.0) | 512 MiB per file; MP3 decode of one hour at 128 kbps under 60 s; streamed, no whole-file copy in memory [estimate] | REQ-099 |
+| Transcript match of imports (0.3.0) | Under 1 min of CPU per 10 min of imported audio [verify] | REQ-100 |
+| Results on the rented machine (0.3.0) | 100% of downloaded files checked by SHA-256 before the machine is destroyed; the window timer destroys the machine at its end, with the download window in the quote | REQ-102..106 |
 
 Speed is measured on the owner's laptop only. Tests check the ratio arithmetic and the threshold logic, not the real speed (acceptance by the owner, see business decision D16).
 
 ## Portability
 
-- Tested platform: Ubuntu 24.04 on the owner's laptop (x86-64). The code avoids Linux-only APIs in the core; Linux-only parts are the keyring backend, `systemd`-based sleep inhibition through the crate, and the `ssh` binary used from `PATH`.
+- Tested platform: Ubuntu 24.04 on the owner's laptop (x86-64). The code avoids Linux-only APIs in the core; Linux-only parts are the keyring backend and the sleep inhibition, both through the D-Bus session bus (`dbus`, from 0.3.0; macOS and Windows keep `keepawake`), and the `ssh` binary used from `PATH`.
 - Release builds for Linux, macOS and Windows are produced by CI (`.github/workflows/build.yml`). They are not tested by the owner in 0.1.0; the README says so.
-- Build dependency on Linux: ALSA development headers for `cpal` (`libasound2-dev`); to be listed in the README install notes.
+- Build dependency on Linux: ALSA development headers for `cpal` (`libasound2-dev`) and, from 0.3.0, libdbus development files (`libdbus-1-dev`); to be listed in the README install notes.
 - File permissions `0600`/`0700` are applied on Unix; on Windows the data folder is created in the user profile and the permission step is skipped (stated in the README).
 
 ## Maintainability
@@ -46,6 +50,7 @@ Speed is measured on the owner's laptop only. Tests check the ratio arithmetic a
 - 0.2.0: takes survive a simulated crash (no finalise) with the length repaired; readiness per style and language; download cut and resumed at the byte offset; checksum mismatch retried then failed; catch-up with a running, a finished and an orphan instance (the orphan is never destroyed without confirmation); idle after 15 minutes without a status change (fake clock); quote refused after its TTL; the key refused inside a git project.
 - Training and cloud: the `RemoteShell` fake returns scripted status files; checksum mismatch stops the job; the trial-run gate (REQ-037) is enforced.
 - Engine: `FakeEngine` produces tones with known length; the process protocol is tested with a stub worker that answers JSON lines.
+- 0.3.0 (built): overlap timeline (start at the middle of the previous turn, -6 dB while both play, 20 ms interrupt fade, never clipped); marks in the three formats give the same turns; MP3 generated in the test by `mp3lame-encoder` decodes to the master; truncated MP3 is an error; long file cut at pauses within 3-15 s; transcript match with a fake transcriber; missing list counts imports; sleep inhibit falls back when the bus is missing; download window (REQ-102..106): machine destroyed right after a verified download, kept when a check fails, destroyed by the window timer at its end (fake server), worst-case cost includes the window.
 - No test rents a machine, downloads a model or calls the real Vast.ai service. A live create-and-destroy check is not part of the suite; it is a manual procedure for the owner with approval (REQ-010 and plan section 6).
 - Security tests: `Host` and `Origin` refusals, missing token refusal, path traversal and link refusals on import, redaction of the key in `Debug` and in error text.
 

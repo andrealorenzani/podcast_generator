@@ -7,6 +7,7 @@
 mod cloud;
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,7 +17,7 @@ pub use cloud::{FakeCloud, FakeShells, FakeVastServer, RemoteBehaviour, offer};
 
 use crate::app::{CloudProvider, Parts};
 use crate::audio::Audio;
-use crate::engine::{EngineFactory, TtsEngine, VoiceSpec};
+use crate::engine::{EngineFactory, Transcriber, TtsEngine, VoiceSpec};
 use crate::error::{Result, failed, invalid};
 use crate::jobs::Monitor;
 use crate::python_env::{Downloader, UvRelease};
@@ -101,6 +102,8 @@ pub struct FakeSystem {
     free: Option<u64>,
     pub clock: Arc<AtomicU64>,
     awake: Arc<AtomicUsize>,
+    /// Blocking sleep fails, as on a computer without a login manager.
+    pub no_sleep_lock: AtomicBool,
     notifications: Mutex<Vec<String>>,
 }
 
@@ -116,6 +119,7 @@ impl FakeSystem {
             free: Some(bytes),
             clock: Arc::new(AtomicU64::new(1_800_000_000)),
             awake: Arc::default(),
+            no_sleep_lock: AtomicBool::new(false),
             notifications: Mutex::default(),
         }
     }
@@ -142,9 +146,12 @@ impl System for FakeSystem {
     fn free_disk_bytes(&self, _path: &Path) -> Option<u64> {
         self.free
     }
-    fn keep_awake(&self, _reason: &str) -> Box<dyn Any> {
+    fn keep_awake(&self, _reason: &str) -> std::result::Result<Box<dyn Any>, String> {
+        if self.no_sleep_lock.load(Ordering::SeqCst) {
+            return Err("no login manager".into());
+        }
         self.awake.fetch_add(1, Ordering::SeqCst);
-        Box::new(Awake(self.awake.clone()))
+        Ok(Box::new(Awake(self.awake.clone())))
     }
     fn notify(&self, title: &str, _body: &str) {
         locked(&self.notifications).push(title.to_string());
@@ -170,9 +177,26 @@ pub struct FakeEngines {
     log: Arc<Mutex<EngineLog>>,
     fail_after: Option<usize>,
     silent_first: usize,
+    /// What the recogniser hears, one file after the other.
+    heard: Arc<Mutex<VecDeque<String>>>,
+}
+
+struct FakeTranscriber(Arc<Mutex<VecDeque<String>>>);
+
+impl Transcriber for FakeTranscriber {
+    fn transcribe(&mut self, audio: &Path, _language: Language) -> Result<String> {
+        assert!(audio.is_file());
+        locked(&self.0)
+            .pop_front()
+            .ok_or_else(|| failed("the recogniser crashed"))
+    }
 }
 
 impl FakeEngines {
+    /// The next files are heard as these texts.
+    pub fn will_hear(&self, texts: &[&str]) {
+        locked(&self.heard).extend(texts.iter().map(|t| t.to_string()));
+    }
     /// Crashes after `n` sentences.
     pub fn failing_after(n: usize) -> Self {
         FakeEngines {
@@ -205,6 +229,10 @@ impl FakeEngines {
 }
 
 impl EngineFactory for FakeEngines {
+    fn transcriber(&self) -> Result<Box<dyn Transcriber>> {
+        Ok(Box::new(FakeTranscriber(self.heard.clone())))
+    }
+
     fn load(&self, voice: &VoiceSpec) -> Result<Box<dyn TtsEngine>> {
         let mut log = locked(&self.log);
         log.loads += 1;

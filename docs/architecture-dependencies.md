@@ -5,6 +5,7 @@ Back to the [architecture overview](architecture.md). Versions are the latest pu
 ## Rust crates
 
 - 0.2.0 adds no crate: takes use `hound`, checksums use `sha2`, the Vast.ai calls use `reqwest`, timestamps use `std`. Rejected for 0.2.0: `jiff` 1.1.1 and `time` 0.3.55 (not needed), `ssh-key` 0.7.0 (keys stay with `ssh-keygen`). Dev tool at release: `cargo-deny` (MIT or Apache-2.0) in the gate.
+- 0.3.0 adds `symphonia` (MP3 decoding of imports) and `dbus` (Linux only). It changes `keyring` and `keepawake` features to remove the zbus 5 stack flagged by the audit (RUSTSEC-2026-0370, 0371, 0372; ADR-046). Exact versions are read from `Cargo.lock` at build time.
 
 | Crate | Version | Licence | Used for | Reason |
 |---|---|---|---|---|
@@ -13,7 +14,7 @@ Back to the [architecture overview](architecture.md). Versions are the latest pu
 | `serde`, `serde_json` | 1.0.230, 1.0.157 | MIT / Apache-2.0 | Config, jobs, API bodies | Standard |
 | `quick-xml` | 0.42.0 | MIT | XML episode format | Plan's XML format; no external entities |
 | `reqwest` (rustls, json, no default features) | 0.13.5 | MIT / Apache-2.0 | Vast.ai HTTPS client | Pure-Rust TLS, no system OpenSSL |
-| `keyring` | 4.2.0 | MIT / Apache-2.0 | Vast.ai key in the system keyring | REQ-002 |
+| `keyring-core` 1.1.0 plus one store crate per OS (accepted deviation, ADR-048): Linux `dbus-secret-service-keyring-store` 1.1.0 (feature `crypto-rust`), macOS `apple-native-keyring-store` 1.0.3 (feature `keychain`), Windows `windows-native-keyring-store` 1.1.0 | 1.1.0 / 1.0.3 / 1.1.0 | MIT / Apache-2.0 | Vast.ai key in the system keyring | REQ-002; 0.3.0: the default store used zbus 5 (flagged), removed; `keyring` 4.2.0 not used |
 | `secrecy` | 0.10.3 | MIT / Apache-2.0 | Secret wrapper with redacted `Debug` | REQ-002 |
 | `cpal` | 0.18.2 | Apache-2.0 | Audio input from the chosen card and channel | ADR; needs ALSA headers on Linux |
 | `rtrb` | 0.4.1 | MIT / Apache-2.0 | Lock-free ring buffer between capture and writer | No allocation in the audio callback |
@@ -21,9 +22,11 @@ Back to the [architecture overview](architecture.md). Versions are the latest pu
 | `rubato` | 5.1.1 | MIT | Resampling to the model rate | Pure Rust |
 | `ebur128` | 0.1.11 | MIT | LUFS measurement and loudness gain | EBU R128 |
 | `mp3lame-encoder` | 0.3.0 | LGPL-3.0 | MP3 export (LAME) | Compatible with GPL-3.0; builds LAME from source with a C compiler |
+| `symphonia` 0.6.1 (default features off, feature `mp3` only) | 0.6.1 | MPL-2.0 | MP3 decoding of imported recordings (0.3.0, ADR-043) | Pure Rust; MPL-2.0 allowed and compatible with GPL-3.0; WAV imports use `hound` |
+| `dbus` (Linux only) | 0.9.12 | Apache-2.0 / MIT | Sleep inhibit through `org.freedesktop.login1` (0.3.0); the keyring store uses it too | Maintained D-Bus binding; no zbus; needs libdbus at build time (ADR-046) |
 | `rust-embed` | 8.14.0 | MIT | Embeds the page, assets and Python scripts | One binary |
 | `sysinfo` | 0.40.5 | MIT | Free disk space, process memory | Cross-platform |
-| `keepawake` | 0.6.1 | MIT | Blocks automatic sleep during jobs | REQ-077 |
+| `keepawake` | Not used (0.3.0, accepted deviation from ADR-046) | MIT | Was: blocks automatic sleep during jobs | REQ-077; macOS runs `caffeinate` and Windows a PowerShell helper instead; neither has been run on those systems yet |
 | `notify-rust` | 4.19.0 | MIT / Apache-2.0 | Desktop notification when done | REQ-077 |
 | `open` | 5.4.5 | MIT | Opens the page in the browser | REQ-001 |
 | `dirs` | 7.0.0 | MIT / Apache-2.0 | Data folder location | Plan's `~/.local/share` path on Linux |
@@ -34,12 +37,16 @@ Back to the [architecture overview](architecture.md). Versions are the latest pu
 | `thiserror` | 2.0.21 | MIT / Apache-2.0 | Error types | Standard |
 | `tempfile` (dev) | 3.27.0 | MIT / Apache-2.0 | Temporary folders in tests | Standard |
 
-Minimum Rust versions of the chosen crates: `notify-rust` 1.89, `keyring` 1.88, `sha2` 1.88, `mp3lame-encoder` 1.85, `cpal` 1.85.
+Minimum Rust versions of the chosen crates: `notify-rust` 1.89, `keyring-core` 1.85, `dbus-secret-service-keyring-store` and `windows-native-keyring-store` 1.88, `sha2` 1.88, `mp3lame-encoder` 1.85, `cpal` 1.85, `symphonia` 1.85 (0.3.0).
 
 Rejected or not used:
 
 - `serde_yaml`: marked deprecated on crates.io. The app uses its own parser for the plain YAML layout of the plan.
-- `symphonia`: decoding is not needed, the app reads its own WAV files with `hound`.
+- `symphonia` with all codecs or the default features: not used; only the `mp3` feature is enabled, for the 0.3.0 imports.
+- `zbus` 6.6.0 (MIT): the fix for the three advisories is in zbus 6, but keepawake 0.6.1 and keyring 4.2.0 still use zbus 5 and no newer release exists (checked 2026-12-11). Not used directly.
+- `rfd` 0.18.0 (native file dialog): rejected for 0.3.0; on Linux it brings a GTK or portal stack. Imports use the browser file picker (ADR-042).
+- `minimp3` 0.6.1 (MIT, bundles a C library): rejected for 0.3.0 in favour of the pure-Rust `symphonia`.
+- `secret-service` 6.0.0 used directly: rejected; it would need our own Linux credential store, while `dbus-secret-service-keyring-store` keeps the `keyring` interface.
 - `rusqlite`: a database is not needed; JSON files with atomic writes and manifests are enough.
 - `russh`: system `ssh` and `scp` are used instead (fewer lines of security-sensitive code, the owner's OpenSSH configuration applies).
 - `tower-http`, Node.js tooling: not needed; the page is vendored.
@@ -62,6 +69,7 @@ Rejected or not used:
 | `torch` (CUDA build, from the pinned image) | BSD-3-Clause | Fine-tuning and rendering |
 | `qwen-tts` (same pin as laptop) | Apache-2.0 | Same model code on the GPU |
 | `faster-whisper` (CTranslate2 underneath) | MIT | Transcript check (REQ-028) |
+| 0.3.0: `faster-whisper` on the laptop (CPU, same pin), `base` multilingual model | MIT | Transcript match of imported recordings (REQ-100); the laptop set grows [verify size and speed] |
 | Vendored upstream `finetuning/` scripts from Qwen3-TTS | Apache-2.0 | Fine-tuning; notice kept in the vendored folder; one script modified (attention option added, TensorBoard removed, accepted in 0.1.0) |
 
 ## Models and assets
@@ -70,7 +78,7 @@ Rejected or not used:
 |---|---|---|
 | Qwen3-TTS 1.7B Base, 0.6B Base (Hugging Face) | Apache-2.0 [checked on the repository; weights page to re-check before download] | Voice cloning |
 | Qwen3-TTS 1.7B VoiceDesign | Apache-2.0 per the upstream release [verify on the model page] | Reference voice of a described actor |
-| Whisper model used by `faster-whisper` | MIT (model weights per the upstream release) [verify] | Transcript check |
+| Whisper model used by `faster-whisper` (rented GPU; `base` on the laptop from 0.3.0) | MIT (model weights per the upstream release) [verify] | Transcript check |
 | CodeMirror 6 (prebuilt bundle, vendored with its licence file) | MIT | Text editor |
 
 ## Build tools and external programs
@@ -78,6 +86,7 @@ Rejected or not used:
 - `uv` (Astral), Apache-2.0 or MIT: downloaded at a pinned version, checked by SHA-256.
 - System `ssh` and `scp` (OpenSSH): used from `PATH`; they must exist, the app says so if not.
 - A C compiler for `mp3lame-encoder` and the ALSA headers for `cpal` on Linux.
+- 0.3.0: the libdbus development files (`libdbus-1-dev`) for `dbus` on Linux, in CI and for source builds; desktop Linux systems already have the runtime library.
 
 ## Rejected engines and models
 

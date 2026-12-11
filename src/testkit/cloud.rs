@@ -201,6 +201,8 @@ pub struct RemoteBehaviour {
     pub cut_downloads: usize,
     /// This many downloads arrive with wrong bytes.
     pub damaged_downloads: usize,
+    /// How many seconds ago the job ended, as the machine tells it.
+    pub ready_age: u64,
     /// The job keeps running until [`FakeShells::finish_job`].
     pub stall: bool,
     /// Lines of a rendering that never come back.
@@ -219,6 +221,7 @@ impl Default for RemoteBehaviour {
             damaged_uploads: 0,
             cut_downloads: 0,
             damaged_downloads: 0,
+            ready_age: 0,
             stall: false,
             skip_clips: 0,
             misreads: Vec::new(),
@@ -274,6 +277,12 @@ impl FakeShells {
     /// Where a remote path is on this computer.
     pub fn local(&self, remote: &str) -> PathBuf {
         self.root.join(remote.trim_start_matches('/'))
+    }
+
+    /// The status of a job that has ended, without running it.
+    pub fn finish_status(&self) {
+        self.write_status(json!({"stage": "finished", "progress": 1.0, "done": true}))
+            .unwrap();
     }
 
     /// What `remote/run.sh` does until it ends.
@@ -350,6 +359,8 @@ impl RemoteShell for FakeShells {
             } else {
                 self.run_job()?;
             }
+        } else if command.starts_with("if [ -f /workspace/job/ready ]") {
+            return Ok(format!("{}\n", locked(&self.remote).behaviour.ready_age));
         } else if command.starts_with("cat ") {
             let status = self.local("/workspace/job/out/status.json");
             return Ok(std::fs::read_to_string(status).unwrap_or_default());

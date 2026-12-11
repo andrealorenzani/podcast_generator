@@ -5,7 +5,7 @@
 //! with one JSON object per line.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
@@ -63,9 +63,16 @@ pub trait TtsEngine {
     fn peak_memory_mb(&self) -> Option<u64>;
 }
 
+/// The speech recogniser of the laptop.
+pub trait Transcriber {
+    /// What is said in the WAV file `audio`.
+    fn transcribe(&mut self, audio: &Path, language: Language) -> Result<String>;
+}
+
 /// Loads voices. Only one is kept alive at a time by the callers.
 pub trait EngineFactory: Send + Sync {
     fn load(&self, voice: &VoiceSpec) -> Result<Box<dyn TtsEngine>>;
+    fn transcriber(&self) -> Result<Box<dyn Transcriber>>;
 }
 
 /// The program that runs the worker.
@@ -89,8 +96,8 @@ impl ProcessFactory {
     }
 }
 
-impl EngineFactory for ProcessFactory {
-    fn load(&self, voice: &VoiceSpec) -> Result<Box<dyn TtsEngine>> {
+impl ProcessFactory {
+    fn start(&self) -> Result<ProcessEngine> {
         if !self.command.program.exists() {
             return Err(refused(
                 "the speech software is not installed yet: open Settings and press Install",
@@ -109,15 +116,25 @@ impl EngineFactory for ProcessFactory {
             let _ = child.kill();
             return Err(failed("cannot talk to the speech engine"));
         };
-        let mut engine = ProcessEngine {
+        Ok(ProcessEngine {
             child,
             input,
             output: BufReader::new(output),
             scratch: self.scratch.clone(),
             peak_memory_mb: None,
-        };
+        })
+    }
+}
+
+impl EngineFactory for ProcessFactory {
+    fn load(&self, voice: &VoiceSpec) -> Result<Box<dyn TtsEngine>> {
+        let mut engine = self.start()?;
         engine.call(&voice.load_message())?;
         Ok(Box::new(engine))
+    }
+
+    fn transcriber(&self) -> Result<Box<dyn Transcriber>> {
+        Ok(Box::new(self.start()?))
     }
 }
 
@@ -173,6 +190,28 @@ impl TtsEngine for ProcessEngine {
 
     fn peak_memory_mb(&self) -> Option<u64> {
         self.peak_memory_mb
+    }
+}
+
+impl Transcriber for ProcessEngine {
+    fn transcribe(&mut self, audio: &Path, language: Language) -> Result<String> {
+        let answer = self
+            .call(&json!({"cmd": "transcribe", "audio": audio, "language": language.code()}))
+            .map_err(|error| {
+                let text = error.to_string();
+                // An installation made before the recogniser was part of it.
+                if text.contains("unknown command") || text.contains("ModuleNotFoundError") {
+                    refused(
+                        "the speech recogniser is not installed: open Settings and press Install",
+                    )
+                } else {
+                    error
+                }
+            })?;
+        answer["text"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| failed("the speech recogniser gave no text"))
     }
 }
 
@@ -250,6 +289,34 @@ done
         ] {
             assert!(log.contains(expected), "{expected}");
         }
+    }
+
+    // covers: REQ-100
+    #[test]
+    fn the_worker_transcribes_and_an_old_installation_says_what_to_do() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hearing = stub(
+            tmp.path(),
+            "while read -r l; do echo \"$l\" > \"$STUB_DIR/heard.log\"; \
+             echo '{\"ok\":true,\"text\":\"ciao a tutti\"}'; done",
+        );
+        let mut recogniser = hearing.transcriber().unwrap();
+        let heard = recogniser
+            .transcribe(Path::new("/a.wav"), Language::It)
+            .unwrap();
+        assert_eq!(heard, "ciao a tutti");
+        let request = std::fs::read_to_string(tmp.path().join("heard.log")).unwrap();
+        assert!(request.contains("\"cmd\":\"transcribe\"") && request.contains("\"it\""));
+        let old = stub(
+            tmp.path(),
+            "read -r l; echo '{\"ok\":false,\"error\":\"unknown command: transcribe\"}'",
+        );
+        let error = old
+            .transcriber()
+            .unwrap()
+            .transcribe(Path::new("/a.wav"), Language::It)
+            .unwrap_err();
+        assert!(error.to_string().contains("press Install"), "{error}");
     }
 
     #[test]

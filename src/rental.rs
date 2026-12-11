@@ -4,10 +4,13 @@
 //! The life of a rented machine, shared by training and cloud rendering.
 //!
 //! Once the instance is created it is destroyed, and the app confirms that it is gone,
-//! after success, error, cancel, the time limit, even a panic. Two exceptions: the
-//! owner chose to keep it after the download, or the remote job finished and its
-//! results could not be brought here. Then the machine stays, billed, until the owner
-//! retries, destroys it, or its time limit.
+//! after success, error, cancel, the time limit, even a panic. One exception: the
+//! remote job finished and its results could not be brought here. Then the machine
+//! stays, billed, until the owner retries or destroys it, or until the wait for the
+//! download he chose ends. The time limit bounds the job: a machine whose job has not
+//! finished by then is destroyed, while one with results waits the whole time, even
+//! beyond it. A timer on the machine enforces both, so they hold when this computer is
+//! off.
 //!
 //! The rental is written to disk ([`record`]), so that [`Rental::resume`] can follow
 //! the job again and fetch its results, after a failed download or after the app was
@@ -58,10 +61,36 @@ impl Default for Timing {
     }
 }
 
-/// Start script of the instance: installs the one-off public key and starts a timer
-/// that destroys the instance with its own key at the time limit, even if this laptop
-/// is asleep or offline.
-pub fn onstart(public_key: &str, max_seconds: u64) -> Result<String> {
+/// Written by the job on the rented machine when it ends: the Unix time.
+const READY_FILE: &str = "/workspace/job/ready";
+
+/// The timer that runs on the instance. It destroys the instance with the key of the
+/// instance itself: `wait_seconds` after the job has written into `ready` the time it
+/// ended, or `max_seconds` after the start if the job has not ended by then.
+fn timer_script(max_seconds: u64, wait_seconds: u64, ready: &str) -> String {
+    format!(
+        r#"limit=$(($(date +%s) + {max_seconds}))
+while true; do
+  end=$limit
+  ready=$(cat {ready} 2>/dev/null)
+  case "$ready" in
+    ''|*[!0-9]*) ;;
+    *) if [ "$ready" -le "$limit" ]; then end=$((ready + {wait_seconds})); fi ;;
+  esac
+  [ "$(date +%s)" -lt "$end" ] || break
+  sleep 30
+done
+while true; do
+  python3 -c 'import os,urllib.request as u; u.urlopen(u.Request("https://console.vast.ai/api/v0/instances/"+os.environ["CONTAINER_ID"]+"/", method="DELETE", headers={{"Authorization": "Bearer "+os.environ["CONTAINER_API_KEY"]}}))'
+  sleep 60
+done
+"#
+    )
+}
+
+/// Start script of the instance: installs the one-off public key and starts the timer
+/// that destroys the instance even if this laptop is asleep or offline.
+pub fn onstart(public_key: &str, max_seconds: u64, wait_seconds: u64) -> Result<String> {
     let safe = public_key.starts_with("ssh-")
         && public_key
             .chars()
@@ -72,10 +101,10 @@ pub fn onstart(public_key: &str, max_seconds: u64) -> Result<String> {
     Ok(format!(
         "mkdir -p /root/.ssh && echo '{public_key}' >> /root/.ssh/authorized_keys\n\
          chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys\n\
-         nohup sh -c 'sleep {max_seconds}; while true; do python3 -c \"import os,urllib.request as u; \
-         u.urlopen(u.Request(\\\"https://console.vast.ai/api/v0/instances/\\\"+os.environ[\\\"CONTAINER_ID\\\"]+\\\"/\\\", \
-         method=\\\"DELETE\\\", headers={{\\\"Authorization\\\": \\\"Bearer \\\"+os.environ[\\\"CONTAINER_API_KEY\\\"]}}))\"; \
-         sleep 60; done' >/var/log/voice-podcast-timer.log 2>&1 &\n"
+         cat > /root/voice-podcast-timer.sh <<'TIMER'\n\
+         {}TIMER\n\
+         nohup sh /root/voice-podcast-timer.sh >/var/log/voice-podcast-timer.log 2>&1 &\n",
+        timer_script(max_seconds, wait_seconds, READY_FILE)
     ))
 }
 
@@ -175,14 +204,36 @@ impl Session<'_> {
         self.system.now().saturating_sub(record.started) as f64 / 3600.0 * record.price_per_hour
     }
 
+    /// Notes when the job ended on the machine: the wait for the download counts from
+    /// then, which may be long before this computer sees it.
+    fn note_ready(&self) -> Result<()> {
+        if self.record.borrow().ready_at.is_some() {
+            return Ok(());
+        }
+        let Ok(answer) = self.shell.run(
+            "if [ -f /workspace/job/ready ]; then echo $(($(date +%s) - $(cat /workspace/job/ready))); fi",
+        ) else {
+            return Ok(());
+        };
+        // The age is asked, not the time, so the two clocks need not agree.
+        let age: u64 = answer.trim().parse().unwrap_or(0);
+        let mut record = self.record.borrow_mut();
+        record.ready_at = Some(self.system.now().saturating_sub(age));
+        record.save(self.folder)
+    }
+
     /// Stops on cancel or at the time limit, and refreshes the cost so far.
     pub fn check(&self) -> Result<()> {
         self.monitor.set_cost(self.spent());
         self.monitor.check_cancelled()?;
         let record = self.record.borrow();
-        if self.system.now().saturating_sub(record.started) as f64 >= record.max_hours * 3600.0 {
+        if self.system.now() >= record.deadline() {
             self.outlook.lost.set(true);
-            return Err(failed("the maximum run time was reached"));
+            return Err(failed(if record.ready_at.is_some() {
+                "the time to download the results ended"
+            } else {
+                "the maximum run time was reached"
+            }));
         }
         Ok(())
     }
@@ -225,7 +276,9 @@ impl Session<'_> {
                 self.monitor.set_activity(self.system.now());
                 last_answer.clone_from(&answer);
             }
+            let mut heard = false;
             if let Ok(status) = serde_json::from_str::<RemoteStatus>(&answer) {
+                heard = true;
                 if status.stage != shown {
                     self.monitor
                         .log(&format!("rented machine: {}", status.stage));
@@ -252,13 +305,18 @@ impl Session<'_> {
                 if status.done {
                     // Finished results are fetched even at the end of the time.
                     self.outlook.results_ready.set(true);
+                    self.note_ready()?;
                     return Ok(Followed {
                         status,
                         training_seconds,
                     });
                 }
             }
-            self.check()?;
+            // A machine that does not answer after the time limit may have finished
+            // just before it, and be waiting: it is not given up until it cannot be.
+            if heard || self.system.now() >= self.record.borrow().latest_end() {
+                self.check()?;
+            }
             std::thread::sleep(self.timing.poll);
         }
     }
@@ -287,7 +345,8 @@ pub struct Rental<'a> {
 
 impl Rental<'_> {
     /// Rents the machine of a confirmed quote, runs `work` on it, and destroys it,
-    /// unless the results are ready there and `work` failed to bring them here.
+    /// unless the results are ready there, `work` failed to bring them here, and there
+    /// is time left to try again.
     /// `folder` receives the one-off key, the known-hosts file and the record.
     pub fn run<T>(
         &self,
@@ -310,10 +369,8 @@ impl Rental<'_> {
             started: self.system.now(),
             max_hours: quote.max_hours,
             estimate: quote.estimated_cost,
-            destroy_when_done: quote
-                .training
-                .as_ref()
-                .is_none_or(|t| t.destroy_after_download),
+            window_hours: quote.waiting_hours,
+            ready_at: None,
             uploaded: false,
             finished: false,
             task,
@@ -331,7 +388,11 @@ impl Rental<'_> {
             let spec = CreateSpec {
                 image: IMAGE.to_string(),
                 disk_gb: quote.disk_gb,
-                onstart: onstart(&public, (quote.max_hours * 3600.0) as u64)?,
+                onstart: onstart(
+                    &public,
+                    (quote.max_hours * 3600.0) as u64,
+                    (quote.waiting_hours * 3600.0) as u64,
+                )?,
                 label: record.label(),
             };
             // Written first: if the answer is lost, the label leads back to this job.
@@ -388,14 +449,14 @@ impl Rental<'_> {
                 self.succeeded(record, folder, monitor)?;
                 Ok(value)
             }
-            // Results that were not downloaded are not thrown away without the owner.
-            // Stopping the job is his word; past the time limit nothing is left.
-            Err(error)
-                if outlook.results_ready.get()
-                    && !matches!(error, Error::Cancelled)
-                    && record.hours(self.system.now()) < record.max_hours =>
-            {
-                Err(self.still_rented(&record, monitor, error))
+            // Results that were not downloaded are not thrown away without the owner,
+            // while there is time. Stopping the job is his word.
+            Err(error) if outlook.results_ready.get() && !matches!(error, Error::Cancelled) => {
+                if self.system.now() < record.latest_end() {
+                    Err(self.still_rented(&record, monitor, error))
+                } else {
+                    Err(self.expired(&record, folder, monitor, error))
+                }
             }
             Err(error) => {
                 self.close(&record, folder, monitor)?;
@@ -405,9 +466,9 @@ impl Rental<'_> {
     }
 
     /// Takes up a rental of an earlier run of the app: connects to the machine again and
-    /// runs `work`. The machine is destroyed after success (unless the owner chose to
-    /// keep it), on cancel, or when it has nothing left to give; after any other problem
-    /// it is kept.
+    /// runs `work`. The machine is destroyed after success, on cancel, when it has
+    /// nothing left to give, or when its time is over; after any other problem it is
+    /// kept.
     pub fn resume<T>(
         &self,
         record: Record,
@@ -433,29 +494,53 @@ impl Rental<'_> {
                 self.close(&record, folder, monitor)?;
                 Err(error)
             }
+            Err(error) if self.system.now() >= record.latest_end() => {
+                Err(self.expired(&record, folder, monitor, error))
+            }
             Err(error) => Err(self.still_rented(&record, monitor, error)),
         }
     }
 
-    /// Destroys the machine, or keeps it if the owner chose so.
-    fn succeeded(&self, record: Record, folder: &Path, monitor: &dyn Monitor) -> Result<()> {
-        if record.destroy_when_done {
-            self.close(&record, folder, monitor)
-        } else {
-            self.keep(record, folder, monitor)
+    /// The results are here: the machine is destroyed at once.
+    fn succeeded(&self, mut record: Record, folder: &Path, monitor: &dyn Monitor) -> Result<()> {
+        // Written first: if the machine cannot be destroyed now, a later start knows
+        // that nothing on it is needed.
+        record.finished = true;
+        record.save(folder)?;
+        self.close(&record, folder, monitor)
+    }
+
+    /// The download did not succeed in time: the machine is destroyed and the results
+    /// are lost. Returns the error to report.
+    fn expired(
+        &self,
+        record: &Record,
+        folder: &Path,
+        monitor: &dyn Monitor,
+        error: Error,
+    ) -> Error {
+        if let Err(not_destroyed) = self.close(record, folder, monitor) {
+            return not_destroyed;
         }
+        if let Err(not_noted) = self.ledger.set_lost(record.job, true) {
+            return not_noted;
+        }
+        failed(format!(
+            "{error}. The time to download ended before the results were all here: the download \
+             stopped, the machine was destroyed and the results are lost"
+        ))
     }
 
     /// The error of a job whose machine is kept: what it costs and what can be done.
     fn still_rented(&self, record: &Record, monitor: &dyn Monitor, error: Error) -> Error {
-        let hours = record.hours(self.system.now());
-        monitor.set_cost(hours * record.price_per_hour);
-        let minutes = ((record.max_hours - hours).max(0.0) * 60.0).round();
+        let now = self.system.now();
+        monitor.set_cost(record.hours(now) * record.price_per_hour);
+        let minutes = (record.latest_end().saturating_sub(now) as f64 / 60.0).round();
         failed(format!(
             "{error}. Instance {} is still rented, so that nothing is lost: it keeps billing at \
-             {:.2} USD per hour until you destroy it, for {minutes} more minutes at most (its time \
-             limit), when whatever was not downloaded is lost. Press Reconnect to try again, or \
-             destroy it from the list of rented machines.",
+             {:.2} USD per hour until the results are downloaded or you destroy it, for {minutes} \
+             more minutes at most. Then it destroys itself and whatever was not downloaded is \
+             lost. Press Reconnect to try again, or destroy it from the list of rented machines.",
             record.instance.unwrap_or_default(),
             record.price_per_hour,
         ))
@@ -485,17 +570,6 @@ impl Rental<'_> {
         work(&session)
     }
 
-    /// The owner chose to keep the machine after the download.
-    fn keep(&self, mut record: Record, folder: &Path, monitor: &dyn Monitor) -> Result<()> {
-        record.finished = true;
-        record.save(folder)?;
-        monitor.log(
-            "the machine is kept, as you chose: it costs money until you destroy it from the list \
-             of rented machines, or until its time limit",
-        );
-        Ok(())
-    }
-
     /// Destroys the machine, records what it cost and forgets the rental.
     fn close(&self, record: &Record, folder: &Path, monitor: &dyn Monitor) -> Result<()> {
         let Some(id) = record.instance else {
@@ -503,8 +577,7 @@ impl Rental<'_> {
         };
         monitor.progress(0.95, "destroying the rented machine");
         let destroyed = destroy_and_confirm(self.api, id, self.timing);
-        let cost = self.system.now().saturating_sub(record.started) as f64 / 3600.0
-            * record.price_per_hour;
+        let cost = record.hours(self.system.now()) * record.price_per_hour;
         monitor.set_cost(cost);
         if let Err(error) = destroyed {
             monitor.log(&error.to_string());

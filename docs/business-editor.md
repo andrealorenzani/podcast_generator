@@ -42,6 +42,15 @@ Rules:
 - Problems (unknown actor, unclosed tag, empty turn) are underlined while typing, with a message that says how to fix them.
 - Broken input never crashes the app.
 
+## Overlaps and interruptions (0.3.0)
+
+Real conversations overlap. The owner can mark a turn that starts while the previous turn is still speaking:
+
+- **Overlap:** the marked turn starts at the middle of the previous turn's audio. Both voices play together; the previous voice is lowered by 6 dB while they overlap.
+- **Interruption:** the marked turn starts at the same point, and the previous voice stops abruptly there (a fade of about 20 ms avoids a click). The interrupting turn then plays to its end.
+- **Marks:** in plain text and YAML, `[overlap]` or `[interrupt]` at the start of the turn's text, for example `Beatrice: [interrupt] Wait, that is not right.`. In XML, an attribute on the actor's tag, for example `<Beatrice interrupt="yes">Wait, that is not right.</Beatrice>`. The same dialogue gives the same turns in every format.
+- A mark on the first turn of an episode is an error. The point of the cut is fixed at the middle of the previous turn; choosing another point is future work.
+
 ## Actors
 
 - Up to **5 actors**, saved in the configuration and reused between episodes. A sixth is refused.
@@ -56,7 +65,7 @@ Rules:
 2. It is split into sentences; paragraph breaks become longer pauses.
 3. Each sentence is generated and saved on its own, so a crash or reboot resumes where it stopped.
 4. Suspicious clips (wrong length, long silence) are flagged and generated again with another seed.
-5. Generation runs one actor at a time, so only one model is in memory; the clips are assembled in script order with matching loudness and pauses between turns. Overlapping speech is out of scope.
+5. Generation runs one actor at a time, so only one model is in memory; the clips are assembled in script order with matching loudness and pauses between turns. From 0.3.0, marked overlaps and interruptions are mixed at their points (see above).
 6. The result is joined, normalised to about -16 LUFS and exported as MP3 or WAV.
 7. Automatic sleep is blocked while the job runs, and the owner is notified when it is done.
 
@@ -100,8 +109,11 @@ Each export includes a note stating that the voices are synthetic (computer-gene
 - REQ-077 (implemented): Automatic sleep is blocked while a job runs, and the owner is notified when it is done.
 - REQ-078 (implemented): Jobs are queued; the owner sees progress, previews a line and can redo one line.
 - REQ-079 (implemented): Each export carries a note that the voices are synthetic (computer-generated).
+- REQ-096 (implemented): A turn can be marked as an overlap or an interruption of the previous turn, in all three formats: `[overlap]` or `[interrupt]` at the start of the text in plain text and YAML, an `overlap="yes"` or `interrupt="yes"` attribute on the actor's tag in XML; the same dialogue gives the same turns (REQ-046).
+- REQ-097 (implemented): A marked turn starts at the middle of the audio of the previous turn. An overlap plays both voices together, the previous one lowered by 6 dB while they overlap; an interruption stops the previous voice abruptly at that point with a fade of about 20 ms.
+- REQ-098 (implemented): A mark on the first turn is an error shown as in REQ-043; the status line shows the number of overlaps and interruptions.
 
 ## Known limits
 
-- Overlapping speech and interruptions are out of scope.
+- Overlap lowers the earlier voice only while both voices are heard (accepted deviation, 0.3.0).
 - The wording of the disclosure note and the platform rules are the owner's responsibility.

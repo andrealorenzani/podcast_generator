@@ -7,8 +7,8 @@ installs and runs for speech. The design is in [architecture.md](architecture.md
 
 ## Build and run
 
-Needs Rust 1.100 or newer (the current stable) and, on Linux, the ALSA development files
-(`sudo apt-get install libasound2-dev`). Using the app also needs `ssh`, `scp` and
+Needs Rust 1.100 or newer (the current stable) and, on Linux, the ALSA and D-Bus
+development files (`sudo apt-get install libasound2-dev libdbus-1-dev`). Using the app also needs `ssh`, `scp` and
 `ssh-keygen` for rented machines, and about 35 GB of free disk for the speech software.
 
 ```sh
@@ -28,17 +28,20 @@ and the Vast.ai key cannot end up in a repository.
 ```sh
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo deny check      # licences and advisories of the dependencies (deny.toml)
 ```
 
 No test rents a machine, spends money, downloads a model or needs a sound card: the
 outside world is replaced by fakes (`src/testkit.rs`), including a fake Vast.ai server
-on the loopback address. Two tests need `python3` and `sh`. Each test names the
+on the loopback address. A few tests need `python3` and `sh`. Each test names the
 requirement it checks in a `// covers: REQ-NNN` comment. `tests/secret_scan.rs` fails
 if anything in the project looks like a key. Tests are built with `opt-level = 2`
 (they process half an hour of audio), so the first build takes longer.
 
 Not covered by tests, and to be tried on real hardware: the speech models themselves,
-the Python training and rendering scripts, the live Vast.ai service, a real sound card.
+the Python training and rendering scripts, the speech recogniser for imported
+recordings, the live Vast.ai service (including the timer that destroys a machine), a
+real sound card, and the sleep blocking on macOS and Windows.
 
 ## Conventions
 

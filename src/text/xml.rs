@@ -5,9 +5,9 @@
 //! No document types and no custom entities are accepted.
 
 use quick_xml::Reader;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 
-use super::{Builder, known, unknown_actor_message};
+use super::{BOTH_MARKS, Builder, Link, known, unknown_actor_message};
 
 fn line_at(text: &str, position: u64) -> usize {
     let end = (position as usize).min(text.len());
@@ -60,12 +60,16 @@ pub(super) fn parse(text: &str, actors: &[String], out: &mut Builder) {
             Event::Start(tag) => {
                 let name = tag.name().as_ref().to_string();
                 open_tag(&name, depth, line, actors, &mut seen_root, out);
+                if depth == 1 {
+                    mark(&tag, line, out);
+                }
                 depth += 1;
             }
             Event::Empty(tag) => {
                 let name = tag.name().as_ref().to_string();
                 open_tag(&name, depth, line, actors, &mut seen_root, out);
                 if depth == 1 {
+                    mark(&tag, line, out);
                     out.finish();
                 }
             }
@@ -136,6 +140,37 @@ pub(super) fn parse(text: &str, actors: &[String], out: &mut Builder) {
     }
     if !seen_root && out.diagnostics.is_empty() {
         out.error(1, "the text must start with <discussion>");
+    }
+}
+
+/// Reads `overlap="yes"` or `interrupt="yes"` on the tag of a turn.
+fn mark(tag: &BytesStart, line: usize, out: &mut Builder) {
+    let mut found = Vec::new();
+    for attribute in tag.attributes() {
+        let Ok(attribute) = attribute else {
+            out.error(
+                line,
+                "an attribute is broken: write it like overlap=\"yes\"",
+            );
+            continue;
+        };
+        let name = attribute.key.as_ref();
+        let link = match name {
+            "overlap" => Link::Overlap,
+            "interrupt" => Link::Interrupt,
+            _ => continue,
+        };
+        match attribute.value.as_ref() {
+            "yes" => found.push(link),
+            "no" => {}
+            _ => out.error(line, format!("write {name}=\"yes\", or delete it")),
+        }
+    }
+    if found.len() > 1 {
+        out.error(line, BOTH_MARKS);
+    }
+    if let Some(link) = found.first() {
+        out.link(*link);
     }
 }
 

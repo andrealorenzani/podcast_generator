@@ -25,6 +25,10 @@ pub enum Task {
     Render { episode: Uuid, title: String },
 }
 
+fn seconds(hours: f64) -> u64 {
+    (hours * 3600.0) as u64
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
     pub job: Uuid,
@@ -35,11 +39,16 @@ pub struct Record {
     pub max_hours: f64,
     /// The cost shown before renting.
     pub estimate: f64,
-    /// The owner's choice: destroy the machine as soon as the results are here.
-    pub destroy_when_done: bool,
+    /// How long the finished machine waits for the download; 0 in the records of
+    /// version 0.2.0, which had no such wait.
+    #[serde(default)]
+    pub window_hours: f64,
+    /// When the job finished on the machine, once this computer has seen it.
+    #[serde(default)]
+    pub ready_at: Option<u64>,
     /// The files are on the machine and its job has been started.
     pub uploaded: bool,
-    /// The results are on this computer; the machine is only kept by choice.
+    /// The results are on this computer: the machine has nothing left to give.
     pub finished: bool,
     pub task: Task,
 }
@@ -50,9 +59,29 @@ impl Record {
         format!("{LABEL_PREFIX}{}", self.job)
     }
 
-    /// Hours of rental until `now`, never more than the time limit.
+    /// When the machine destroys itself, as far as this computer knows: once the job
+    /// has finished, after the whole wait for the download, even beyond the time limit;
+    /// until then, at the time limit, which bounds the job.
+    pub fn deadline(&self) -> u64 {
+        match self.ready_at {
+            Some(ready) if self.window_hours > 0.0 => ready + seconds(self.window_hours),
+            _ => self.started + seconds(self.max_hours),
+        }
+    }
+
+    /// The latest the machine can still exist. A job whose end this computer has not
+    /// seen may have finished just before the time limit, and then its machine waits.
+    pub fn latest_end(&self) -> u64 {
+        if self.ready_at.is_none() && self.uploaded {
+            self.deadline() + seconds(self.window_hours)
+        } else {
+            self.deadline()
+        }
+    }
+
+    /// Hours of rental until `now`, never beyond the time the machine can exist.
     pub fn hours(&self, now: u64) -> f64 {
-        (now.saturating_sub(self.started) as f64 / 3600.0).min(self.max_hours)
+        now.min(self.latest_end()).saturating_sub(self.started) as f64 / 3600.0
     }
 
     pub fn save(&self, folder: &Path) -> Result<()> {

@@ -21,6 +21,9 @@ pub const QUOTE_SECONDS: u64 = 600;
 const HOURS_PER_MONTH: f64 = 730.0;
 const MAX_DISK_GB: u32 = 2000;
 const MAX_GPU_RAM_GB: u32 = 200;
+/// How long a finished machine waits for the download, unless the owner says otherwise.
+pub const DEFAULT_WAIT_HOURS: f64 = 3.0;
+const WAIT_HOURS: std::ops::RangeInclusive<f64> = 1.0..=24.0;
 
 /// The owner's limits; the defaults are editable in Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -37,7 +40,7 @@ impl Default for Limits {
         Limits {
             max_price_per_hour: 0.60,
             max_hours: 6.0,
-            spending_limit: 5.0,
+            spending_limit: 6.0,
         }
     }
 }
@@ -68,6 +71,8 @@ pub struct RentalInput {
     pub disk_gb: Option<u32>,
     pub max_price_per_hour: Option<f64>,
     pub max_hours: Option<f64>,
+    /// How long the finished machine waits for the download.
+    pub wait_hours: Option<f64>,
     /// The offer picked from the list; without it the cheapest one is taken.
     pub offer_id: Option<u64>,
 }
@@ -80,6 +85,7 @@ pub struct RentalOptions {
     pub disk_gb: u32,
     pub max_price_per_hour: f64,
     pub max_hours: f64,
+    pub wait_hours: f64,
     pub offer_id: Option<u64>,
 }
 
@@ -105,8 +111,14 @@ impl RentalInput {
             disk_gb: self.disk_gb.unwrap_or(needs.disk_gb),
             max_price_per_hour: self.max_price_per_hour.unwrap_or(limits.max_price_per_hour),
             max_hours: self.max_hours.unwrap_or(limits.max_hours),
+            wait_hours: self.wait_hours.unwrap_or(DEFAULT_WAIT_HOURS),
             offer_id: self.offer_id,
         };
+        if !WAIT_HOURS.contains(&options.wait_hours) {
+            return Err(invalid(
+                "the wait for the download must be from 1 to 24 hours",
+            ));
+        }
         if options
             .gpu_name
             .as_ref()
@@ -173,7 +185,12 @@ pub struct Quote {
     pub disk_gb: u32,
     pub estimated_hours: f64,
     pub estimated_cost: f64,
-    /// The cost if the machine runs until the time limit.
+    /// How long the finished machine waits for the download.
+    pub waiting_hours: f64,
+    /// What the whole wait costs, if the download never comes.
+    pub waiting_cost: f64,
+    /// The cost of the whole time limit and the whole wait: what is held against the
+    /// spending limit.
     pub worst_case_cost: f64,
     pub expires_at: u64,
     /// Warnings the owner must see before confirming.
@@ -222,20 +239,24 @@ impl QuoteBook {
             return Err(refused("this offer costs more than your price limit"));
         }
         let total = |hours| estimate_total(&offer, hours, rental.disk_gb, model_gb);
-        let worst_case_cost = total(rental.max_hours);
+        let worst_case_cost = total(rental.max_hours + rental.wait_hours);
         if worst_case_cost > limits.spending_limit {
             return Err(refused(format!(
                 "this rental could cost {worst_case_cost:.2} USD, more than your spending limit of \
-                 {:.2} USD: lower the maximum run time or raise the limit in Settings",
+                 {:.2} USD: lower the maximum run time or the wait for the download, or raise \
+                 the limit in Settings",
                 limits.spending_limit
             )));
         }
+        let waiting_cost = offer.price_per_hour * rental.wait_hours;
         let quote = Quote {
             id: Uuid::new_v4(),
             purpose,
             estimated_cost: total(estimated_hours.min(rental.max_hours)),
             offer,
             max_hours: rental.max_hours,
+            waiting_hours: rental.wait_hours,
+            waiting_cost,
             disk_gb: rental.disk_gb,
             estimated_hours,
             worst_case_cost,
@@ -288,6 +309,10 @@ pub struct Entry {
     pub started: u64,
     #[serde(default)]
     pub title: String,
+    /// The machine ended before its results were downloaded, and the owner has not
+    /// dismissed the message yet.
+    #[serde(default)]
+    pub lost: bool,
 }
 
 impl Entry {
@@ -301,6 +326,7 @@ impl Entry {
             billed: None,
             started: 0,
             title: String::new(),
+            lost: false,
         }
     }
 }
@@ -375,6 +401,17 @@ impl Ledger {
         })
     }
 
+    /// Notes that the results of a rental were lost with its machine, or that the
+    /// owner has seen it.
+    pub fn set_lost(&self, job: Uuid, lost: bool) -> Result<()> {
+        self.change(|entries| {
+            for entry in entries.iter_mut().filter(|e| e.job == job) {
+                entry.lost = lost;
+            }
+            Ok(())
+        })
+    }
+
     /// Replaces the reservation with the real cost.
     pub fn settle(&self, job: Uuid, spent: f64) -> Result<()> {
         self.change(|entries| {
@@ -437,7 +474,7 @@ mod tests {
         let d = Limits::default();
         assert_eq!(
             (d.max_price_per_hour, d.max_hours, d.spending_limit),
-            (0.60, 6.0, 5.0)
+            (0.60, 6.0, 6.0)
         );
         d.validate().unwrap();
         for bad in [
@@ -466,6 +503,7 @@ mod tests {
         assert_eq!((default.min_gpu_ram_gb, default.disk_gb), (24, 80));
         assert_eq!((default.max_price_per_hour, default.max_hours), (0.60, 6.0));
         let chosen = RentalInput {
+            wait_hours: None,
             gpu_name: Some(" RTX 4090 ".into()),
             min_gpu_ram_gb: Some(48),
             disk_gb: Some(120),
@@ -524,7 +562,7 @@ mod tests {
         let limits = Limits::default();
         let quote = book.issue(request(0.5, limits), 100).unwrap();
         assert!((quote.estimated_cost - estimate_total(&quote.offer, 2.0, 80, 10.0)).abs() < 1e-9);
-        assert!((quote.worst_case_cost - estimate_total(&quote.offer, 6.0, 80, 10.0)).abs() < 1e-9);
+        assert!((quote.worst_case_cost - estimate_total(&quote.offer, 9.0, 80, 10.0)).abs() < 1e-9);
         assert_eq!(quote.expires_at, 700);
         assert!(book.issue(request(0.61, limits), 100).is_err());
         let tight = Limits {
@@ -593,5 +631,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ledger.entries().unwrap()[0].estimate, 0.0);
+    }
+
+    // covers: REQ-011, REQ-106, REQ-104
+    #[test]
+    fn window_reserved_in_ledger() {
+        let quotes = QuoteBook::default();
+        let limits = Limits::default();
+        let quote = quotes.issue(request(0.4, limits), 0).unwrap();
+        assert_eq!(quote.waiting_hours, DEFAULT_WAIT_HOURS);
+        assert!((quote.waiting_cost - 1.2).abs() < 1e-9);
+        // What is held covers the whole run and the whole wait.
+        let whole = estimate_total(&quote.offer, 9.0, quote.disk_gb, 6.0);
+        assert!(
+            (quote.worst_case_cost - whole).abs() < 0.2,
+            "{} {whole}",
+            quote.worst_case_cost
+        );
+        assert!(quote.worst_case_cost >= 9.0 * 0.4);
+        // With the defaults even the dearest offer allowed fits the spending limit.
+        assert_eq!(limits.spending_limit, 6.0);
+        quotes
+            .issue(request(limits.max_price_per_hour, limits), 0)
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(tmp.path().join("ledger.json"));
+        let entry = || Entry::new(Uuid::new_v4(), quote.worst_case_cost);
+        ledger.reserve(entry(), limits.spending_limit).unwrap();
+        assert!(ledger.reserve(entry(), limits.spending_limit).is_err());
+        // A long wait on a dear machine goes over the spending limit by itself.
+        let mut long = request(0.4, limits);
+        long.rental.wait_hours = 24.0;
+        let error = quotes.issue(long, 0).unwrap_err().to_string();
+        assert!(error.contains("wait for the download"), "{error}");
+        // The wait is from 1 to 24 hours.
+        for bad in [0.0, 0.5, 25.0, f64::NAN] {
+            let input = RentalInput {
+                wait_hours: Some(bad),
+                ..Default::default()
+            };
+            assert!(input.resolve(NEEDS, &limits).is_err(), "{bad}");
+        }
     }
 }

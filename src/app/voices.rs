@@ -4,6 +4,7 @@
 //! Recording, saved voices and the choice after a training.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Serialize;
 use uuid::Uuid;
@@ -11,6 +12,8 @@ use uuid::Uuid;
 use super::App;
 use crate::actors::{ActorInput, Voice};
 use crate::error::{Error, Result, refused};
+use crate::imports::{self, Import, Upload};
+use crate::jobs::{Job, Kind};
 use crate::recording::{self, Device, Progress, RecordingSet, Subject, Take};
 use crate::text::Language;
 use crate::training;
@@ -48,6 +51,60 @@ impl App {
                 })
             })
             .collect()
+    }
+
+    /// Starts receiving a recording made outside the app.
+    pub fn begin_import(&self, set: Uuid, language: Language) -> Result<Upload> {
+        self.require_disk()?;
+        Upload::begin(&self.data, set, language)
+    }
+
+    /// Decodes, cuts and matches an uploaded file, in the background.
+    pub fn process_import(self: &Arc<Self>, item: Uuid) -> Result<Job> {
+        let (set, language, found) = imports::find(&self.data, item)?;
+        let app = self.clone();
+        self.jobs.submit(
+            Kind::Import,
+            Some(item),
+            format!("Import of {}", found.name),
+            Box::new(move |job| {
+                Import {
+                    data: &app.data,
+                    set,
+                    language,
+                    engines: app.engines.as_ref(),
+                }
+                .run(item, job)
+            }),
+        )
+    }
+
+    /// The imported files that are not takes.
+    pub fn imported(&self, set: Uuid, language: Language) -> Result<Vec<imports::Item>> {
+        imports::items(&self.data, set, language)
+    }
+
+    pub fn assign_import(
+        &self,
+        set: Uuid,
+        language: Language,
+        item: Uuid,
+        sentence: &str,
+    ) -> Result<Take> {
+        imports::assign(&self.data, set, language, item, sentence)
+    }
+
+    pub fn discard_import(&self, set: Uuid, language: Language, item: Uuid) -> Result<()> {
+        imports::discard(&self.data, set, language, item)
+    }
+
+    pub fn import_audio(&self, set: Uuid, language: Language, item: Uuid) -> Result<PathBuf> {
+        imports::audio_file(&self.data, set, language, item)
+    }
+
+    /// What is still to record, as text.
+    pub fn missing_list(&self, set: Uuid) -> Result<String> {
+        imports::missing_list(&self.data, set)
     }
 
     pub fn devices(&self) -> Result<Vec<Device>> {

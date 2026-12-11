@@ -535,3 +535,75 @@ fn recording_training_and_cloud_rendering_through_the_api() {
     assert!(costs["total"].as_f64().unwrap() >= 0.0);
     assert_eq!(costs["rentals"].as_array().unwrap().len(), 3);
 }
+
+// covers: REQ-099, REQ-100, REQ-101
+#[test]
+fn audio_files_are_uploaded_listed_and_assigned_over_the_api() {
+    let server = start();
+    let set = server.post("/recordings", json!({"name": "Andrea", "owner": true}));
+    let set = set["id"].as_str().unwrap().to_string();
+    let path = format!("/voices/{set}/imports/it");
+    let upload = |name: &str, bytes: Vec<u8>| {
+        let form = reqwest::blocking::multipart::Form::new().part(
+            "file",
+            reqwest::blocking::multipart::Part::bytes(bytes).file_name(name.to_string()),
+        );
+        let response = server
+            .request(Method::POST, &format!("/api{path}"))
+            .multipart(form)
+            .send()
+            .unwrap();
+        let status = response.status();
+        (status, response.json::<Value>().unwrap())
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let clip = tmp.path().join("a.wav");
+    // Larger than the limit of every other request.
+    crate::audio::write_wav(&clip, &crate::testkit::speech(14.0, 0.35, 96_000), 16).unwrap();
+    let bytes = std::fs::read(clip).unwrap();
+    assert!(bytes.len() > BODY_LIMIT);
+    server.fakes.engines.will_hear(&["nothing like the script"]);
+    let (status, job) = upload("mine.wav", bytes);
+    assert_eq!(status, StatusCode::OK, "{job}");
+    assert_eq!(job["kind"], "import");
+    server
+        .app
+        .jobs
+        .wait(job["id"].as_str().unwrap().parse().unwrap())
+        .unwrap();
+    let (status, error) = upload("notes.wav", b"just some text".to_vec());
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+
+    let listed = server.get(&path);
+    assert_eq!(listed[0]["status"], "unmatched");
+    let item = format!("{path}/{}", listed[0]["id"].as_str().unwrap());
+    let (status, _) = server.send(Method::GET, &format!("{item}/audio"), None);
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = server.send(Method::POST, &format!("{item}/process"), None);
+    assert_eq!(status, StatusCode::OK);
+    server.post(&format!("{item}/assign"), json!({"sentence": "it-sad-001"}));
+    let (status, _) = server.send(Method::DELETE, &item, None);
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, list) = server.send(Method::GET, &format!("/voices/{set}/missing"), None);
+    assert_eq!(status, StatusCode::OK);
+    let list = list.as_str().unwrap();
+    assert!(list.contains("[it-sad-002]") && !list.contains("[it-sad-001]"));
+}
+
+// covers: REQ-104
+#[test]
+fn lost_results_are_listed_and_dismissed_over_the_api() {
+    let server = start();
+    let job = uuid::Uuid::new_v4();
+    server
+        .app
+        .ledger
+        .reserve(crate::cost::Entry::new(job, 1.0), 5.0)
+        .unwrap();
+    server.app.ledger.set_lost(job, true).unwrap();
+    assert_eq!(server.get("/lost")[0]["job"], job.to_string());
+    let (status, _) = server.send(Method::POST, &format!("/lost/{job}/dismiss"), None);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(server.get("/lost"), json!([]));
+}

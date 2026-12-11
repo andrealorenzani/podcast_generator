@@ -6,7 +6,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use crate::app::{App, Parts, VastProvider};
 use crate::engine::ProcessFactory;
@@ -141,6 +142,20 @@ fn open_page(url: &str) {
     }
 }
 
+/// Looks every minute for a rented machine that is about to destroy itself, for as
+/// long as the app exists.
+fn warn_before_expiry(app: Weak<App>) {
+    std::thread::spawn(move || {
+        while let Some(running) = app.upgrade() {
+            if let Err(error) = running.warn_expiring() {
+                tracing::warn!("cannot look at the rented machines: {error}");
+            }
+            drop(running);
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    });
+}
+
 /// Runs the app until Quit or Ctrl-C.
 pub fn run(
     options: &Options,
@@ -188,6 +203,7 @@ pub fn run(
         if !options.no_browser {
             open(&url);
         }
+        warn_before_expiry(Arc::downgrade(&bound.server.app));
         // Jobs left on rented machines are taken up again, without delaying the page.
         let app = bound.server.app.clone();
         std::thread::spawn(move || {

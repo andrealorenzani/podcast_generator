@@ -299,3 +299,99 @@ fn renaming_changes_only_the_speaker_marks() {
         0
     );
 }
+
+// covers: REQ-096, REQ-046
+#[test]
+fn overlap_mark_same_turns_in_all_formats() {
+    let plain = "Andrea: So I was saying\nBeatrice: [overlap] Yes, yes.\nAndrea: [INTERRUPT]Wait, listen.\n";
+    let yaml = "discussion:\n    - Andrea\n        So I was saying\n    - Beatrice\n        [overlap]\n        Yes, yes.\n    - Andrea: \"[interrupt] Wait, listen.\"\n";
+    let xml = "<discussion>\n<Andrea>So I was saying</Andrea>\n<Beatrice overlap=\"yes\">Yes, yes.</Beatrice>\n<Andrea interrupt=\"yes\" overlap=\"no\" mood=\"x\">Wait, listen.</Andrea>\n</discussion>";
+    let read = |text: &str| {
+        let parsed = parse(text, None, &actors());
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let links: Vec<Link> = parsed.turns.iter().map(|t| t.link).collect();
+        (spoken(&parsed), links)
+    };
+    let expected = read(plain);
+    assert_eq!(
+        expected.1,
+        vec![Link::Sequential, Link::Overlap, Link::Interrupt]
+    );
+    assert_eq!(expected.0[1].1, vec!["Yes, yes.".to_string()]);
+    assert_eq!(expected.0[2].1, vec!["Wait, listen.".to_string()]);
+    assert_eq!(read(yaml), expected);
+    assert_eq!(read(xml), expected);
+    // Brackets elsewhere, and in XML text, are just text.
+    let parsed = parse("Andrea: Say [overlap] aloud.", None, &actors());
+    assert_eq!(parsed.turns[0].paragraphs[0], "Say [overlap] aloud.");
+    let parsed = parse(
+        "<discussion><Andrea>[interrupt] no</Andrea></discussion>",
+        None,
+        &actors(),
+    );
+    assert_eq!(parsed.turns[0].link, Link::Sequential);
+    // A mark with nothing to say is an empty turn.
+    let parsed = parse("Andrea: Hi.\nBeatrice: [interrupt]\n", None, &actors());
+    assert_eq!(parsed.turns.len(), 1);
+    assert!(parsed.diagnostics[0].message.contains("says nothing"));
+}
+
+// covers: REQ-098, REQ-043
+#[test]
+fn mark_on_first_turn_is_error() {
+    for text in [
+        "Andrea: [overlap] Hello.\nBeatrice: Hi.",
+        "discussion:\n    - Andrea: \"[interrupt] Hello.\"\n",
+        "<discussion>\n<Andrea interrupt=\"yes\">Hello.</Andrea>\n</discussion>",
+        "<discussion>\n<Andrea overlap=\"yes\"/>\n<Andrea overlap=\"yes\">Hello.</Andrea></discussion>",
+    ] {
+        let parsed = parse(text, None, &actors());
+        assert!(parsed.has_errors(), "{text}");
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("first turn")),
+            "{:?}",
+            parsed.diagnostics
+        );
+    }
+    // Both marks, or a value that is not yes, are errors on their line.
+    for (text, word) in [
+        (
+            "Andrea: Hi.\nBeatrice: [overlap] [interrupt] No.",
+            "only one",
+        ),
+        (
+            "<discussion><Andrea>Hi.</Andrea>\n<Beatrice overlap=\"yes\" interrupt=\"yes\">No.</Beatrice></discussion>",
+            "only one",
+        ),
+        (
+            "<discussion><Andrea>Hi.</Andrea>\n<Beatrice overlap=\"true\">No.</Beatrice></discussion>",
+            "overlap=\"yes\"",
+        ),
+        (
+            "<discussion><Andrea>Hi.</Andrea>\n<Beatrice overlap>No.</Beatrice></discussion>",
+            "broken",
+        ),
+    ] {
+        let parsed = parse(text, None, &actors());
+        let found = parsed.diagnostics.iter().find(|d| d.message.contains(word));
+        assert_eq!(
+            found.map(|d| d.line),
+            Some(2),
+            "{text} {:?}",
+            parsed.diagnostics
+        );
+        assert!(parsed.has_errors());
+    }
+}
+
+// covers: REQ-098
+#[test]
+fn status_counts_overlaps() {
+    let text = "Andrea: One.\nBeatrice: [overlap] Two.\nAndrea: [interrupt] Three.\nBeatrice: [overlap] Four.";
+    let parsed = parse(text, None, &actors());
+    assert_eq!(parsed.count(Link::Overlap), 2);
+    assert_eq!(parsed.count(Link::Interrupt), 1);
+}

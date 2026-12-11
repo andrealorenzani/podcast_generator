@@ -8,7 +8,7 @@
 #   ignore <line>          merged into .gitignore
 copy .claude/skills/clone-workflow
 copy .claude/skills/.gitkeep
-copy .claude/settings.json
+template .claude/settings.json 0a369eee776b1a36
 copy .claude/agents/product-manager.md
 copy .claude/agents/architect.md
 copy .claude/commands/add-feature.md
@@ -23,13 +23,13 @@ copy scripts/doc-section.sh
 copy scripts/release-guard.sh
 copy scripts/reqs-status.sh
 copy LICENSE
-template AGENTS.md f98c31cf319ba36a
+template AGENTS.md b3472688b84ac021
 template .claude/agents/analyst.md dcbf2f85ccf56087
 template .claude/agents/documenter.md 515712b6bacfe3ac
 template .claude/agents/principal-engineer.md 61191e5da72ba9f7
 template .claude/commands/release.md 299793875d96e0ba
-template docs/workflow.md 66b95a2ea6919b4a
-template .github/workflows/build.yml 6405fb54349ab6cf
+template docs/workflow.md ca50febbcb254e83
+template .github/workflows/build.yml 13abcd48e362cf7e
 template scripts/code-map.sh ceaf6c441e328d6b
 template scripts/collect-release.sh 04e31c11bf8883e2
 template scripts/coverage.sh 29d16a5344f7df5a

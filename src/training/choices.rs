@@ -79,7 +79,6 @@ pub struct TrainingInput {
     pub languages: Option<Vec<Language>>,
     /// A short run on a few clips that checks the whole chain.
     pub trial: bool,
-    pub destroy_after_download: Option<bool>,
     pub model_size: Option<ModelSize>,
     pub batch_size: Option<u32>,
     pub learning_rate: Option<f64>,
@@ -95,7 +94,6 @@ pub struct Plan {
     pub checkpoints: u32,
     pub languages: Vec<Language>,
     pub trial: bool,
-    pub destroy_after_download: bool,
     pub batch_size: u32,
     pub learning_rate: f64,
 }
@@ -151,7 +149,6 @@ impl TrainingInput {
             checkpoints,
             languages: chosen_languages(self.languages.as_deref())?,
             trial: self.trial,
-            destroy_after_download: self.destroy_after_download.unwrap_or(true),
             batch_size,
             learning_rate,
         };
@@ -208,7 +205,9 @@ mod tests {
         assert_eq!(plan.detail, Detail::Standard);
         assert_eq!((plan.epochs, plan.checkpoints), (6, 2));
         assert_eq!(plan.languages, vec![Language::It, Language::En]);
-        assert!(!plan.trial && plan.destroy_after_download);
+        assert!(!plan.trial);
+        // The wait for the download is a question like the others.
+        assert_eq!(rental.wait_hours, 3.0);
         assert_eq!((plan.batch_size, plan.learning_rate), (2, 2e-6));
         assert_eq!(model, ModelSize::Large);
         assert_eq!((rental.min_gpu_ram_gb, rental.disk_gb), (24, 80));
@@ -223,7 +222,7 @@ mod tests {
     fn every_answer_can_be_changed_and_is_checked() {
         let input: TrainingInput = serde_json::from_str(
             r#"{"detail":"maximum","checkpoints":4,"languages":["en","en"],
-                "destroy_after_download":false,"model_size":"0.6B","batch_size":4,
+                "wait_hours":8,"model_size":"0.6B","batch_size":4,
                 "learning_rate":0.00001,"gpu_name":"RTX 4090","min_gpu_ram_gb":48,
                 "disk_gb":200,"max_price_per_hour":1.2,"max_hours":12,"offer_id":5}"#,
         )
@@ -231,7 +230,7 @@ mod tests {
         let (plan, model, rental) = resolve(&input).unwrap();
         assert_eq!((plan.epochs, plan.checkpoints), (15, 4));
         assert_eq!(plan.languages, vec![Language::En]);
-        assert!(!plan.destroy_after_download);
+        assert_eq!(rental.wait_hours, 8.0);
         assert_eq!(model, ModelSize::Small);
         assert_eq!(rental.gpu_name.as_deref(), Some("RTX 4090"));
         assert_eq!((rental.disk_gb, rental.offer_id), (200, Some(5)));

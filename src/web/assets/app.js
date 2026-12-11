@@ -20,7 +20,9 @@ let view = null;         // the editor
 
 async function api(method, path, body) {
   const options = { method, headers: { "x-session-token": token } };
-  if (body !== undefined) {
+  if (body instanceof FormData) {
+    options.body = body;
+  } else if (body !== undefined) {
     options.headers["content-type"] = "application/json";
     options.body = JSON.stringify(body);
   }
@@ -159,6 +161,7 @@ async function readText() {
   const detected = chosenFormat() ? "chosen" : "detected";
   $("status-format").textContent = `Format: ${FORMAT_NAMES[parsed.format]} (${detected})`;
   $("status-turns").textContent = `${parsed.turns.length} turns`;
+  $("status-marks").textContent = `${parsed.overlaps} overlaps, ${parsed.interruptions} interruptions`;
   $("status-length").textContent = `about ${duration(parsed.estimated_seconds)} of audio`;
   const count = parsed.diagnostics.length;
   $("status-problems").textContent = count ? `${count} to check` : "";
@@ -297,7 +300,7 @@ async function saveActor() {
 
 const KIND_PANELS = {
   generation: "encoding-jobs", cloud_render: "encoding-jobs", training: "training-jobs",
-  install: "settings-jobs", speed_check: "settings-jobs",
+  install: "settings-jobs", speed_check: "settings-jobs", import: "import-jobs",
 };
 
 function jobCard(job) {
@@ -317,7 +320,7 @@ function jobCard(job) {
 }
 
 function renderJobs() {
-  const panels = { "encoding-jobs": [], "training-jobs": [], "settings-jobs": [] };
+  const panels = { "encoding-jobs": [], "training-jobs": [], "settings-jobs": [], "import-jobs": [] };
   for (const job of jobs) {
     const panel = KIND_PANELS[job.kind];
     if (panel && panels[panel].length < 3) panels[panel].push(job);
@@ -347,7 +350,10 @@ async function poll() {
       await refresh();
       await showInstances();
       if ($("encoding-dialog").open) await showLines();
-      if ($("training-dialog").open) await showCandidates();
+      if ($("training-dialog").open) {
+        await showCandidates();
+        await showImports();
+      }
     }
     // Rented machines are looked at again every half minute.
     if (Date.now() - instancesAt > 30000) await showInstances();
@@ -534,10 +540,71 @@ async function loadSentences() {
   $("training-offers").replaceChildren();
   $("training-quote").replaceChildren();
   $("check-result").replaceChildren();
-  if (!voice) { sentences = []; showSentence(); return; }
+  $("missing-list").hidden = true;
+  if (!voice) { sentences = []; showSentence(); $("imported").replaceChildren(); return; }
   localStorage.setItem("voice", voice);
+  $("missing-download").href = `/api/voices/${voice}/missing`;
   sentences = await api("GET", `/recordings/${voice}/${$("record-language").value}`);
   goToStyle();
+  await showImports();
+}
+
+// ---------------------------------------------------------------- imported recordings
+
+function importsPath() {
+  return `/voices/${selectedVoice()}/imports/${$("record-language").value}`;
+}
+
+/** The imported files that are not takes yet, and what can be done with them. */
+async function showImports() {
+  if (!selectedVoice() || recording) return;
+  const path = importsPath();
+  const items = await api("GET", path);
+  // New takes may have appeared.
+  const current = sentences[position] && sentences[position].id;
+  sentences = await api("GET", `/recordings/${selectedVoice()}/${$("record-language").value}`);
+  position = Math.max(0, sentences.findIndex((s) => s.id === current));
+  showSentence();
+  $("imported").replaceChildren(...items.map((item) => el("li", {},
+    el("strong", { textContent: item.name }), ` ${item.reason}. `,
+    item.heard ? el("span", { className: "hint", textContent: `Heard: "${item.heard}" ` }) : null,
+    button("Play", () => play(`/api${path}/${item.id}/audio`)),
+    item.status === "unmatched" ? button("It is the sentence on screen", async () => {
+      const sentence = sentences[position];
+      if (!confirm(`Use this clip for: "${sentence.text}"?`)) return;
+      await api("POST", `${path}/${item.id}/assign`, { sentence: sentence.id });
+      await refresh();
+      await showImports();
+    }) : null,
+    item.status === "waiting" || item.status === "failed"
+      ? button("Process", () => api("POST", `${path}/${item.id}/process`)) : null,
+    button("Discard", async () => {
+      await api("DELETE", `${path}/${item.id}`);
+      await showImports();
+    }))));
+}
+
+async function importFiles() {
+  const files = [...$("import-files").files];
+  if (!selectedVoice()) throw new Error("Create or choose a voice first.");
+  if (!files.length) throw new Error("Choose one or more audio files first.");
+  const path = importsPath();
+  for (const file of files) {
+    say(`Reading ${file.name}...`);
+    const form = new FormData();
+    form.append("file", file);
+    await api("POST", path, form);
+  }
+  $("import-files").value = "";
+  await showImports();
+}
+
+async function showMissing() {
+  if (!selectedVoice()) throw new Error("Create or choose a voice first.");
+  const response = await fetch(`/api/voices/${selectedVoice()}/missing`);
+  if (!response.ok) throw new Error("The list could not be made.");
+  $("missing-list").textContent = await response.text();
+  $("missing-list").hidden = false;
 }
 
 function showSentence() {
@@ -605,7 +672,10 @@ const RENTAL_FIELDS = [
   ["max_price_per_hour", "Maximum price per hour (USD)", { type: "number", step: "any", min: 0.01 },
     "Dearer offers are not shown. A higher limit finds more and faster machines."],
   ["max_hours", "Maximum run time (hours)", { type: "number", step: "any", min: 0.5 },
-    "The machine is destroyed after this, finished or not: this caps the cost."],
+    "A job not finished by then is stopped and its machine destroyed. A finished one still waits for the download."],
+  ["wait_hours", "Wait for the download (hours)", { type: "number", step: "any", min: 1, max: 24 },
+    "If this computer is off or the app closed when the job ends, the machine waits this long, billed, " +
+    "then destroys itself and the results are lost. A longer wait costs more only if it is used."],
 ];
 
 function buildRentalForm(id) {
@@ -663,7 +733,9 @@ function showQuote(box, quote, confirmAction) {
       `${quote.offer.gpu_name} ${quote.offer.location}: ${quote.offer.price_per_hour.toFixed(3)} USD per hour, ` +
       `${quote.disk_gb} GB of disk` })),
     el("p", { textContent: `Estimated: ${quote.estimated_hours.toFixed(1)} h, about ${money(quote.estimated_cost)}. ` +
-      `At most ${quote.max_hours} h, ${money(quote.worst_case_cost)}.` }),
+      `At most ${quote.max_hours} h of running.` }),
+    el("p", { textContent: `If the download has to wait, up to ${quote.waiting_hours} h more of billing, ` +
+      `${money(quote.waiting_cost)}. Held against your spending limit: ${money(quote.worst_case_cost)}.` }),
     ...quote.notices.map((n) => el("p", { className: "hint", textContent: n })),
     needsAccept ? el("label", {}, accept, " I have read this") : null,
     button("Confirm and rent", async () => {
@@ -685,7 +757,6 @@ function trainingChoices() {
     trial: $("train-trial").checked,
     checkpoints: number("train-checkpoints"),
     model_size: $("train-model").value || null,
-    destroy_after_download: $("train-destroy").checked,
     batch_size: number("train-batch"),
     learning_rate: number("train-rate"),
     ...rentalChoices("training-rental"),
@@ -743,13 +814,14 @@ async function showRenderOffers() {
 let instancesAt = 0;
 async function showInstances() {
   instancesAt = Date.now();
+  await showLost();
   const list = await api("GET", "/instances");
   const idle = list.filter((i) => i.state === "idle");
   const ending = (i) => i.minutes_left !== null && i.minutes_left < 30;
-  // A machine that still holds results stays until the owner decides, or its time limit.
+  // A machine that still holds results stays until they are downloaded or its time ends.
   const bound = (i) => (i.minutes_left === null || !(i.can_reconnect || ending(i)) ? null
     : el("span", { className: "warning", textContent:
-      (i.can_reconnect ? "It keeps billing until you destroy it. " : "") +
+      (i.can_reconnect ? "It keeps billing until the results are downloaded. " : "") +
       `It destroys itself in ${i.minutes_left} minutes at most: results not downloaded by then are lost.` }));
   $("instances").hidden = list.length === 0;
   $("instances").replaceChildren(
@@ -771,6 +843,20 @@ async function showInstances() {
         await api("POST", `/instances/${i.id}/destroy`);
         await showInstances();
       }) : null)));
+}
+
+/** Results that were lost because their machine ended before the download. */
+async function showLost() {
+  const list = await api("GET", "/lost");
+  $("lost").hidden = list.length === 0;
+  $("lost").replaceChildren(...list.map((r) => el("div", {},
+    el("span", { textContent: `${r.title || "A rented job"}, ${new Date(r.started * 1000).toLocaleString()}: ` +
+      "the machine ended before its results were downloaded, so they are lost. It cost about " +
+      `${money(r.billed === null ? r.spent || 0 : r.billed)}.` }),
+    button("Dismiss", async () => {
+      await api("POST", `/lost/${r.job}/dismiss`);
+      await showLost();
+    }))));
 }
 
 async function showCosts(box) {
@@ -926,7 +1012,8 @@ function wire() {
   $("launcher").onclick = () => run(async () => say(`Added: ${await api("POST", "/launcher")}`));
   $("quit").onclick = () => run(async () => {
     if (!confirm("Quit? Jobs on this laptop stop and can be resumed later. A rented machine goes on " +
-      "working and costing money until you open the app again, or until its time limit.")) return;
+      "working and costing money. Once it has finished it waits for your download, for the time you " +
+      "chose, then destroys itself and the results are lost.")) return;
     await save();
     await api("POST", "/quit");
     document.body.replaceChildren(el("p", { textContent: "Voice Podcast is closed. You can close this page." }));
@@ -943,6 +1030,8 @@ function wire() {
   $("record").onclick = () => run(toggleRecording);
   $("play").onclick = () => play(`/api/recordings/${selectedVoice()}/${$("record-language").value}/${sentences[position].id}/audio`);
   $("next").onclick = () => move(1);
+  $("import-upload").onclick = () => run(importFiles);
+  $("missing-show").onclick = () => run(showMissing);
   $("previous").onclick = () => move(-1);
   $("check").onclick = () => run(checkRecordings);
   $("training-offers-show").onclick = () => run(showTrainingOffers);

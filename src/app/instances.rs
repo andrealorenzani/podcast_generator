@@ -19,6 +19,8 @@ use crate::rental::{Record, Task, destroy_and_confirm, ours, record};
 use crate::training::TrainingRun;
 use crate::vast::{Charge, Instance};
 
+/// The owner is warned this long before a machine with results destroys itself.
+const WARN_SECONDS: u64 = 30 * 60;
 /// A working machine that sends no news for this long is considered idle.
 const IDLE_SECONDS: u64 = 15 * 60;
 /// How many rentals the cost list shows.
@@ -124,7 +126,12 @@ impl App {
                     (Some(_), _) => (InstanceState::Working, "a job is using it"),
                     (None, Some(r)) if r.finished => (
                         InstanceState::Idle,
-                        "its results are already on this computer",
+                        "its results are already on this computer, but it could not be destroyed",
+                    ),
+                    (None, Some(r)) if r.ready_at.is_some() => (
+                        InstanceState::Idle,
+                        "its results wait to be downloaded: reconnect to fetch them before its \
+                         time ends",
                     ),
                     (None, Some(r)) if r.uploaded => (
                         InstanceState::Idle,
@@ -140,10 +147,7 @@ impl App {
                     reason,
                     job: job.map(|j| j.id),
                     title: job.map(|j| j.title.clone()),
-                    minutes_left: record.map(|r| {
-                        let end = r.started + (r.max_hours * 3600.0) as u64;
-                        end.saturating_sub(now) / 60
-                    }),
+                    minutes_left: record.map(|r| r.latest_end().saturating_sub(now) / 60),
                     can_reconnect: active.is_none()
                         && record.is_some_and(|r| r.uploaded && !r.finished),
                     id: instance.id,
@@ -152,6 +156,55 @@ impl App {
                 }
             })
             .collect())
+    }
+
+    /// Tells the owner, once per rental, that a machine which may still hold results is
+    /// about to destroy itself.
+    pub fn warn_expiring(&self) -> Result<()> {
+        let now = self.system.now();
+        for record in record::all(&self.data)? {
+            // Past the time limit, a machine that has not been heard from is either
+            // gone or waiting.
+            let end = if now < record.deadline() {
+                record.deadline()
+            } else {
+                record.latest_end()
+            };
+            let left = end.saturating_sub(now);
+            let due = record.uploaded && !record.finished && (1..=WARN_SECONDS).contains(&left);
+            if due
+                && self
+                    .warned
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    // Once for the time limit, once more for the wait after the job.
+                    .insert((record.job, record.ready_at.is_some()))
+            {
+                self.system.notify(
+                    "A rented machine is about to end",
+                    &format!(
+                        "It destroys itself in {} minutes: results not downloaded by then are \
+                         lost.",
+                        left.div_ceil(60)
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The rentals whose results were lost with their machine, until dismissed.
+    pub fn lost_results(&self) -> Result<Vec<Entry>> {
+        Ok(self
+            .ledger
+            .entries()?
+            .into_iter()
+            .filter(|e| e.lost)
+            .collect())
+    }
+
+    pub fn dismiss_lost(&self, job: Uuid) -> Result<()> {
+        self.ledger.set_lost(job, false)
     }
 
     /// Destroys a machine the owner chose in the list. A working one is stopped from its
@@ -193,7 +246,8 @@ impl App {
 
     /// Looks for the rentals of an earlier run: follows again the jobs whose machine is
     /// still there, and closes the ones whose machine is gone. Returns the jobs taken up.
-    /// No machine is destroyed here.
+    /// The only machine destroyed here is one whose results are already on this
+    /// computer and that could not be destroyed at the time.
     pub fn catch_up(self: &Arc<Self>) -> Result<Vec<Job>> {
         if self.keys.get().is_none() {
             return Ok(Vec::new());
@@ -205,7 +259,8 @@ impl App {
         if records.is_empty() {
             return Ok(Vec::new());
         }
-        let instances = self.cloud_api()?.list_instances()?;
+        let api = self.cloud_api()?;
+        let instances = api.list_instances()?;
         let mut taken_up = Vec::new();
         for mut record in records {
             let folder = self.data.job_work(record.job);
@@ -219,10 +274,20 @@ impl App {
                 self.ledger.settle(record.job, cost)?;
                 Record::remove(&folder);
                 if !record.finished {
+                    let lost = if record.uploaded {
+                        self.ledger.set_lost(record.job, true)?;
+                        " Results that were not downloaded are lost."
+                    } else {
+                        ""
+                    };
                     self.jobs.explain(
                         record.job,
-                        "The rented machine no longer exists (time limit reached, or destroyed \
-                         elsewhere). Nothing more is being paid for it; start the job again.",
+                        &format!(
+                            "The rented machine no longer exists (the wait for the download or \
+                             the time limit ended, or it was destroyed elsewhere).{lost} It cost \
+                             about {cost:.2} USD and nothing more is being paid for it; start the \
+                             job again."
+                        ),
                     );
                 }
                 continue;
@@ -233,6 +298,17 @@ impl App {
                 self.ledger.attach(record.job, instance.id)?;
             }
             if record.finished {
+                // A machine of version 0.2.0 may have been kept by choice.
+                if record.window_hours > 0.0 {
+                    match destroy_and_confirm(api.as_ref(), instance.id, self.timing) {
+                        Ok(()) => {
+                            let cost = record.hours(self.system.now()) * record.price_per_hour;
+                            self.ledger.settle(record.job, cost)?;
+                            Record::remove(&folder);
+                        }
+                        Err(error) => tracing::warn!("{error}"),
+                    }
+                }
                 continue;
             }
             if !record.uploaded {

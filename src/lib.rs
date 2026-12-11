@@ -15,6 +15,7 @@ pub mod engine;
 pub mod episode;
 pub mod error;
 pub mod generation;
+pub mod imports;
 pub mod jobs;
 pub mod launch;
 pub mod models;

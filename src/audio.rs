@@ -4,7 +4,10 @@
 //! WAV files and resampling. Samples are mono `f32` between -1 and 1.
 
 pub mod check;
+pub mod cut;
+pub mod decode;
 pub mod export;
+pub mod timeline;
 
 use std::path::Path;
 

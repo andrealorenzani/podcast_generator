@@ -5,7 +5,9 @@
 Requests: {"cmd": "ping"}
           {"cmd": "load", "kind": "trained" | "cloned" | "design", ...}
           {"cmd": "render", "text": ..., "language": ..., "seed": ..., "out": ...}
-Answers:  {"ok": true, "peak_memory_mb": ...} or {"ok": false, "error": ...}
+          {"cmd": "transcribe", "audio": ..., "language": "it" | "en"}
+Answers:  {"ok": true, "peak_memory_mb": ...} (with "text" after "transcribe")
+          or {"ok": false, "error": ...}
 """
 
 import json
@@ -30,8 +32,10 @@ def main():
     answers = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)
     voice = None
+    recogniser = None
     for line in sys.stdin:
         try:
+            extra = {}
             request = json.loads(line)
             command = request["cmd"]
             if command == "load":
@@ -42,9 +46,15 @@ def main():
                 if voice is None:
                     raise RuntimeError("no voice is loaded")
                 voice.speak(request["text"], request["language"], request["seed"], request["out"])
+            elif command == "transcribe":
+                import speech
+
+                if recogniser is None:
+                    recogniser = speech.Recogniser()
+                extra["text"] = recogniser.hear(request["audio"], request["language"])
             elif command != "ping":
                 raise RuntimeError(f"unknown command: {command}")
-            answer = {"ok": True, "peak_memory_mb": peak_memory_mb()}
+            answer = {"ok": True, "peak_memory_mb": peak_memory_mb(), **extra}
         except Exception as error:  # every failure goes back to the app
             answer = {"ok": False, "error": f"{type(error).__name__}: {error}"}
         answers.write(json.dumps(answer) + "\n")

@@ -25,6 +25,8 @@ pub enum Kind {
     /// An episode rendered on a rented machine.
     CloudRender,
     Training,
+    /// Recordings made outside the app, turned into takes.
+    Import,
     Install,
     SpeedCheck,
     Preview,
@@ -390,7 +392,12 @@ impl JobHandle {
             .get(self.id)
             .map(|j| (j.kind, j.title))
             .unwrap_or((Kind::Preview, String::new()));
-        let awake = manager.system.keep_awake(&title);
+        let awake = manager.system.keep_awake(&title).map_err(|why| {
+            self.log(&format!(
+                "This computer could not be stopped from going to sleep ({why}): keep it awake \
+                 yourself until the job ends."
+            ));
+        });
         let outcome = catch_unwind(AssertUnwindSafe(|| work(&self)))
             .unwrap_or_else(|_| Err(crate::error::failed("internal error in this job")));
         drop(awake);
@@ -470,6 +477,44 @@ mod tests {
         assert_eq!((done.cost_usd, done.instance_id), (Some(1.5), Some(7)));
         assert_eq!(system.awake(), 0);
         assert_eq!(system.notifications(), vec!["Episode: done"]);
+    }
+
+    // covers: REQ-077
+    #[test]
+    fn a_job_runs_and_says_so_when_sleep_cannot_be_blocked() {
+        let (_tmp, system, jobs) = manager();
+        system.no_sleep_lock.store(true, Ordering::SeqCst);
+        let job = jobs
+            .submit(Kind::Install, None, "x", Box::new(|_| Ok("done".into())))
+            .unwrap();
+        let done = jobs.wait(job.id).unwrap();
+        assert_eq!(done.state, State::Done);
+        assert!(done.log.iter().any(|l| l.contains("going to sleep")));
+    }
+
+    // covers: REQ-031
+    #[test]
+    fn import_job_never_overlaps_generation() {
+        let (_tmp, _system, jobs) = manager();
+        let (release, wait) = mpsc::channel::<()>();
+        let generation = jobs
+            .submit(
+                Kind::Generation,
+                None,
+                "episode",
+                Box::new(move |_| {
+                    wait.recv().unwrap();
+                    Ok(String::new())
+                }),
+            )
+            .unwrap();
+        let import = jobs
+            .submit(Kind::Import, None, "file", Box::new(|_| Ok(String::new())))
+            .unwrap();
+        assert_eq!(jobs.get(import.id).unwrap().state, State::Queued);
+        release.send(()).unwrap();
+        assert_eq!(jobs.wait(generation.id).unwrap().state, State::Done);
+        assert_eq!(jobs.wait(import.id).unwrap().state, State::Done);
     }
 
     // covers: REQ-078

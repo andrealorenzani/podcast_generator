@@ -4,7 +4,7 @@
 //! Turns become sentences, each with the pause that follows it.
 
 use super::normalize::{Pronunciation, normalise};
-use super::{Language, Turn};
+use super::{Language, Link, Turn};
 
 pub const SENTENCE_PAUSE_MS: u32 = 200;
 pub const TURN_PAUSE_MS: u32 = 450;
@@ -25,6 +25,8 @@ pub struct Segment {
     pub actor: String,
     pub text: String,
     pub pause_ms: u32,
+    /// Set on the first sentence of a turn: how the turn begins.
+    pub turn_start: Option<Link>,
 }
 
 fn ends_with_abbreviation(sentence: &str, language: Language) -> bool {
@@ -79,6 +81,7 @@ pub fn sentences(paragraph: &str, language: Language) -> Vec<String> {
 pub fn segments(turns: &[Turn], language: Language, list: &[Pronunciation]) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     for turn in turns {
+        let mut start = Some(turn.link);
         for (p, paragraph) in turn.paragraphs.iter().enumerate() {
             let parts = sentences(paragraph, language);
             let count = parts.len();
@@ -99,6 +102,7 @@ pub fn segments(turns: &[Turn], language: Language, list: &[Pronunciation]) -> V
                     actor: turn.actor.clone(),
                     text,
                     pause_ms,
+                    turn_start: start.take(),
                 });
             }
         }
@@ -145,6 +149,7 @@ mod tests {
             actor: "Andrea".into(),
             paragraphs: vec!["Uno. Due.".into(), "Sono 3. ...".into()],
             line: 1,
+            link: Link::Overlap,
         };
         let out = segments(&[turn], Language::It, &[]);
         let pauses: Vec<u32> = out.iter().map(|s| s.pause_ms).collect();
@@ -154,5 +159,8 @@ mod tests {
         );
         const { assert!(PARAGRAPH_PAUSE_MS > TURN_PAUSE_MS) };
         assert_eq!(out[2].text, "Sono tre.");
+        // Only the first sentence says how the turn begins.
+        let starts: Vec<Option<Link>> = out.iter().map(|s| s.turn_start).collect();
+        assert_eq!(starts, vec![Some(Link::Overlap), None, None]);
     }
 }

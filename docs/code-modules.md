@@ -13,10 +13,11 @@ of `jobs`.
 | `launch` | command-line options, one running copy per data folder, wiring |
 | `web`, `web/api` | server on 127.0.0.1, request checks, JSON API |
 | `app` | use cases: `episodes` (encoding), `voices` (recording), `cloud` (offers, quotes, rented jobs), `instances` (rented machines, catch-up, costs) |
-| `text` | plain, YAML and XML readers, normalisation, splitting into sentences |
+| `text` | plain, YAML and XML readers (with the overlap and interrupt marks), normalisation, splitting into sentences |
 | `actors`, `settings`, `episode` | saved configuration and episodes |
 | `recording` | sound card capture, scripts to read in eleven styles, takes written while recorded |
-| `audio` | WAV, resampling, clip checks, loudness, MP3 export |
+| `audio` | WAV, resampling, clip checks, loudness, MP3 export; `timeline` (where each turn is heard), `decode` (WAV and MP3 from outside), `cut` (cutting at pauses) |
+| `imports` | recordings made outside the app: upload, clips, matching to the script, the list of what is still to record |
 | `engine` | the speech engine trait and the Python worker process |
 | `generation` | one clip per sentence, retries, resume, assembly |
 | `training` | the owner's choices, readiness check, upload bundle, download checks, choice of a checkpoint |
@@ -37,20 +38,29 @@ of `jobs`.
 - **Quote, then confirm.** A rental needs a quote issued less than ten minutes earlier,
   under unchanged limits. Its worst-case cost is reserved in a ledger before renting.
 - **Always destroy.** `rental::Rental::run` destroys the machine on success, error,
-  cancel and panic, and reads the list again to confirm it is gone. The machine also
-  carries its own timer. Two exceptions: the owner chose to keep it, or the remote job
-  finished and its results could not be downloaded. Then it stays, and bills, until
-  the owner presses Reconnect (retry) or Destroy, or the time limit.
+  cancel and panic, and reads the list again to confirm it is gone. One exception: the
+  remote job finished and its results could not be downloaded. Then it stays, and
+  bills, until the owner reconnects (retry) or destroys it.
+- **The wait for the download.** Each rental has a waiting time chosen by the owner
+  (3 hours unless changed). The maximum run time bounds the job: a machine whose job
+  has not finished by then is destroyed. A finished one always waits the whole time,
+  even beyond the maximum. The machine writes when its job ended and its own timer
+  destroys it, with the key Vast.ai gives the instance, so this holds when the laptop
+  is off. The app warns 30 minutes before and lists lost results at the next start.
 - **Catch up.** Each rental is written to `jobs/<id>/rental.json` before the machine is
   asked for. At start-up `App::catch_up` finds the machine by its label, follows the
   job again and downloads the results. A resumed job that cannot reach its machine
-  keeps it too, because it may hold results.
-  Nothing is destroyed at start-up without the owner.
+  keeps it until its time ends. The only machine destroyed at start-up without the
+  owner is one whose results are already on the laptop.
 - **Verified transfers.** Uploads are checked on the machine with `sha256sum` and
   damaged files sent again; downloads continue from where they stopped and are
   checked here.
 - **Estimate and bill.** Amounts computed from price and time are labelled estimates;
   the billed amount is shown next to them once Vast.ai gives it.
+- **Imported files are not trusted.** The type comes from the content, the app names
+  every file, decoding writes to disk a block at a time and stops at two hours.
+- **Turns on a timeline.** A turn marked overlap or interrupt starts half way through
+  the one before; the marks do not change any clip, so nothing is rendered again.
 - **Takes on disk.** Audio goes to a `.part` file while it is recorded; at start-up
   such files are repaired and kept.
 - **Resume by content.** Each sentence clip is named after a hash of text, voice and
@@ -60,4 +70,5 @@ of `jobs`.
 ## Requests
 
 The server accepts only its own `Host`. Changes also need the right `Origin` and a
-token that is new at every start and written into the page. Bodies are limited to 2 MB.
+token that is new at every start and written into the page. Bodies are limited to 2 MB,
+except the upload of a recording (512 MB, written to disk as it arrives).

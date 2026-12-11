@@ -300,10 +300,11 @@ fn nothing_is_rented_before_the_owner_confirms_a_price() {
     // The owner may pick another offer; one that is no longer there is not replaced.
     let mut chosen = italian(true);
     chosen.rental.offer_id = Some(11);
-    chosen.destroy_after_download = Some(false);
+    chosen.rental.wait_hours = Some(2.0);
     let other = app.training_quote(set.id, &chosen).unwrap();
     assert_eq!(other.offer.id, 11);
-    assert!(other.notices.iter().any(|n| n.contains("keep the machine")));
+    assert_eq!(other.waiting_hours, 2.0);
+    assert!(other.notices.iter().any(|n| n.contains("waits 2 hours")));
     chosen.rental.offer_id = Some(999);
     let gone = app.training_quote(set.id, &chosen).unwrap_err().to_string();
     assert!(gone.contains("gone"), "{gone}");
@@ -670,6 +671,111 @@ fn a_machine_that_vanished_while_the_app_was_closed_is_written_off() {
     assert!(r.app.costs().unwrap().rentals[0].spent.is_some());
 }
 
+// covers: REQ-104, REQ-092
+#[test]
+fn expired_result_listed_at_start_with_cost() {
+    let (r, _) = close_during_training(false);
+    // Two hours later the app is opened again.
+    r.fakes.system.advance(2 * 3600);
+    assert!(r.app.lost_results().unwrap().is_empty());
+    r.app.catch_up().unwrap();
+    let lost = r.app.lost_results().unwrap();
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].job, r.job);
+    assert!(lost[0].spent.unwrap() > 0.7, "{:?}", lost[0].spent);
+    assert!(r.app.jobs.get(r.job).unwrap().message.contains("are lost"));
+    // It stays until the owner has seen it.
+    r.app.catch_up().unwrap();
+    assert_eq!(r.app.lost_results().unwrap().len(), 1);
+    r.app.dismiss_lost(r.job).unwrap();
+    assert!(r.app.lost_results().unwrap().is_empty());
+}
+
+// covers: REQ-104, REQ-012, REQ-092
+#[test]
+fn warning_30_minutes_before_window_end() {
+    let (r, _) = close_during_training(true);
+    let folder = r.app.data.job_work(r.job);
+    let mut record = Record::load(&folder).unwrap();
+    // The job ended on the machine a moment ago: three hours are left to fetch it.
+    record.ready_at = Some(r.fakes.system.now());
+    record.window_hours = 3.0;
+    record.started = r.fakes.system.now();
+    record.save(&folder).unwrap();
+    let listed = r.app.instances().unwrap().remove(0);
+    assert_eq!(listed.minutes_left, Some(180));
+    assert!(
+        listed.reason.contains("wait to be downloaded"),
+        "{}",
+        listed.reason
+    );
+    assert!(listed.price_per_hour > 0.0);
+    r.app.warn_expiring().unwrap();
+    r.fakes.system.advance(149 * 60);
+    r.app.warn_expiring().unwrap();
+    assert!(r.fakes.system.notifications().is_empty());
+    r.fakes.system.advance(2 * 60);
+    r.app.warn_expiring().unwrap();
+    r.app.warn_expiring().unwrap();
+    assert_eq!(
+        r.fakes.system.notifications(),
+        ["A rented machine is about to end"]
+    );
+}
+
+// covers: REQ-103, REQ-012
+#[test]
+fn a_machine_that_could_not_be_destroyed_after_the_download_is_destroyed_later() {
+    let (r, _) = close_during_training(true);
+    let folder = r.app.data.job_work(r.job);
+    let mut record = Record::load(&folder).unwrap();
+    record.finished = true;
+    record.save(&folder).unwrap();
+    r.fakes.cloud.refuse_destroy(true);
+    r.app.catch_up().unwrap();
+    assert_eq!(r.fakes.cloud.running().len(), 1);
+    assert!(
+        r.app.instances().unwrap()[0]
+            .reason
+            .contains("could not be destroyed")
+    );
+    r.fakes.cloud.refuse_destroy(false);
+    r.app.catch_up().unwrap();
+    assert!(r.fakes.cloud.running().is_empty());
+    assert!(Record::load(&folder).is_err());
+    assert!(r.app.lost_results().unwrap().is_empty());
+}
+
+// covers: REQ-105, REQ-015, REQ-039, REQ-102
+#[test]
+fn rented_machine_gets_only_instance_key() {
+    let (_tmp, app, fakes) = setup();
+    app.keys.set("good-key").unwrap();
+    let set = ready_set(&app.data);
+    let quote = app.training_quote(set.id, &italian(false)).unwrap();
+    // The owner is told what leaves this computer, and that it waits for him there.
+    let notices = quote.notices.join(" ");
+    assert!(notices.contains("training your voice model"), "{notices}");
+    assert!(notices.contains("until this computer has downloaded it"));
+    done(&app, app.start_training(quote.id, true).unwrap());
+    let onstart = fakes.cloud.last_onstart();
+    assert!(!onstart.contains("good-key"));
+    // The only credential there is the one Vast.ai gives the instance itself.
+    assert!(onstart.contains("CONTAINER_API_KEY"));
+    let mut folders = vec![fakes.shells.local("/workspace")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.path().is_dir() {
+                folders.push(entry.path());
+            } else {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                assert!(!bytes.windows(8).any(|w| w == b"good-key"), "{entry:?}");
+            }
+        }
+    }
+    assert!(fakes.cloud.running().is_empty());
+}
+
 // covers: REQ-092, REQ-014
 #[test]
 fn an_unfinished_upload_is_left_for_the_owner_to_destroy() {
@@ -789,4 +895,39 @@ fn a_failed_download_of_an_encoding_can_be_retried_or_given_up() {
     app.destroy_instance(listed.id).unwrap();
     assert!(fakes.cloud.running().is_empty());
     assert!(app.jobs.get(job_id).unwrap().message.contains("destroyed"));
+}
+
+// covers: REQ-099, REQ-100, REQ-031
+#[test]
+fn an_imported_file_is_processed_in_the_background_and_can_be_resumed() {
+    let (_tmp, app, fakes) = setup();
+    let set = app.create_recording("Andrea", true, None).unwrap();
+    let clip = app.data.root().join("clip.wav");
+    crate::audio::write_wav(&clip, &crate::testkit::speech(6.0, 0.35, 8_000), 16).unwrap();
+    let mut upload = app.begin_import(set.id, Language::It).unwrap();
+    upload.write(&std::fs::read(&clip).unwrap()).unwrap();
+    let item = upload.finish("clip.wav").unwrap();
+    // The recogniser fails the first time.
+    let job = finish(&app, app.process_import(item.id).unwrap());
+    assert_eq!(job.state, State::Failed);
+    fakes.engines.will_hear(&["nothing like the script"]);
+    done(&app, app.resume_job(job.id).unwrap());
+    let listed = app.imported(set.id, Language::It).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        app.import_audio(set.id, Language::It, listed[0].id)
+            .unwrap()
+            .is_file()
+    );
+    app.assign_import(set.id, Language::It, listed[0].id, "it-sad-001")
+        .unwrap();
+    assert!(!app.missing_list(set.id).unwrap().contains("[it-sad-001]"));
+    app.discard_import(set.id, Language::It, Uuid::new_v4())
+        .unwrap_err();
+    // No room on the disk: nothing is received.
+    let (_tmp, full, _) = setup_with(|parts| {
+        parts.system = Arc::new(crate::testkit::FakeSystem::with_free_disk(1));
+    });
+    let set = full.create_recording("Andrea", true, None).unwrap();
+    assert!(full.begin_import(set.id, Language::It).is_err());
 }

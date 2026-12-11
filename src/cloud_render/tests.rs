@@ -67,6 +67,7 @@ fn segments() -> Vec<Segment> {
             actor: actor.to_string(),
             text: format!("This is sentence number {i} of the show."),
             pause_ms: 100,
+            turn_start: None,
         })
         .collect()
 }

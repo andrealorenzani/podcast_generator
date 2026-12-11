@@ -9,6 +9,7 @@
 </head>
 <body>
   <div id="instances" class="banner" hidden></div>
+  <div id="lost" class="banner" hidden></div>
   <div id="window">
     <main>
       <nav id="actor-bar" aria-label="Actors"></nav>
@@ -36,6 +37,7 @@
       <footer id="status-line">
         <span id="status-format"></span>
         <span id="status-turns"></span>
+        <span id="status-marks" title="In plain text and YAML start a turn with [overlap] or [interrupt]; in XML add overlap=&quot;yes&quot; or interrupt=&quot;yes&quot; to its tag."></span>
         <span id="status-length"></span>
         <span id="status-problems"></span>
         <span id="status-saved"></span>
@@ -161,6 +163,19 @@
       </div>
       <ul id="warnings"></ul>
       <p class="hint">Use the same microphone, gain, room and distance every time. Peaks around -12 to -6 dBFS.</p>
+      <details id="import-audio">
+        <summary>Use recordings made outside the app</summary>
+        <p class="hint">WAV or MP3, up to 512 MB and two hours each, read in the language chosen above. Best is one sentence per file; in a longer file leave a second of silence between sentences. The app listens to each clip and finds which sentence it is.</p>
+        <div class="row">
+          <button id="missing-show" type="button">What is still to record</button>
+          <a id="missing-download" download="to-record.txt">Download the list</a>
+        </div>
+        <pre id="missing-list" hidden></pre>
+        <label>Audio files <input id="import-files" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" multiple></label>
+        <button id="import-upload" type="button">Import</button>
+        <div id="import-jobs"></div>
+        <ul id="imported"></ul>
+      </details>
     </section>
 
     <section data-panel="send" hidden>
@@ -190,8 +205,6 @@
           </select>
         </label>
         <p class="hint">The voice keeps this size: it cannot be changed after the training.</p>
-        <label><input type="checkbox" id="train-destroy" checked> Destroy the machine as soon as the model is downloaded</label>
-        <p class="hint">If you untick this, it keeps costing money until you destroy it.</p>
         <details>
           <summary>Advanced</summary>
           <label>Batch size <input id="train-batch" type="number" min="1" max="8" placeholder="2"></label>
