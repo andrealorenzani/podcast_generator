@@ -57,6 +57,11 @@ impl DataDir {
     pub fn key_file(&self) -> PathBuf {
         self.root.join("vast.key")
     }
+    /// Where the key of a provider other than Vast.ai goes when there is no keyring.
+    pub fn provider_key_file(&self, code: &str) -> PathBuf {
+        self.root.join(format!("{code}.key"))
+    }
+
     pub fn lock_file(&self) -> PathBuf {
         self.root.join("app.lock")
     }

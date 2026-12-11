@@ -2,20 +2,22 @@
 
 ## Layers
 
-`web` (HTTP) calls `app` (use cases), which uses the modules below. Only `web` is
-asynchronous; everything else is plain blocking code, and long tasks run in the threads
-of `jobs`.
+`ui` (the native window) calls `app` (use cases), which uses the modules below.
+Everything is plain blocking code: the window thread only draws and does quick local
+work; anything that waits for the network or a big file runs on a worker thread
+(`ui/task`) and long jobs run in the threads of `jobs`.
 
 ## Modules
 
 | Module | Does |
 |--------|------|
-| `launch` | command-line options, one running copy per data folder, wiring |
-| `web`, `web/api` | server on 127.0.0.1, request checks, JSON API |
+| `launch` | command-line options, one running copy per data folder, wiring, the window launcher |
+| `ui` | the window: `editor` (text with a colour per actor), `home` (actors), `voices` (recording, imports, the script document), `training`, `rent` (offers, price, risk), `encode`, `jobs` (rented machines, costs), `settings`, `task` (work off the window thread) |
+| `providers` | the GPU providers: the capability table, a shared HTTP client, and the adapters `gpuai`, `runpod`, `packetai` |
 | `app` | use cases: `episodes` (encoding), `voices` (recording), `cloud` (offers, quotes, rented jobs), `instances` (rented machines, catch-up, costs) |
 | `text` | plain, YAML and XML readers (with the overlap and interrupt marks), normalisation, splitting into sentences |
 | `actors`, `settings`, `episode` | saved configuration and episodes |
-| `recording` | sound card capture, scripts to read in eleven styles, takes written while recorded |
+| `recording` | sound card capture, scripts to read in eleven styles, takes written while recorded; `script_doc` (the markdown script document of a voice) |
 | `audio` | WAV, resampling, clip checks, loudness, MP3 export; `timeline` (where each turn is heard), `decode` (WAV and MP3 from outside), `cut` (cutting at pauses) |
 | `imports` | recordings made outside the app: upload, clips, matching to the script, the list of what is still to record |
 | `engine` | the speech engine trait and the Python worker process |
@@ -23,18 +25,27 @@ of `jobs`.
 | `training` | the owner's choices, readiness check, upload bundle, download checks, choice of a checkpoint |
 | `cloud_render` | rendering missing lines on a rented machine |
 | `rental` | life of a rented machine: create, run, resume, destroy and confirm; `record` (state on disk), `transfer` (checked upload and download) |
-| `vast`, `ssh` | Vast.ai REST client; `ssh` and `scp` calls |
+| `vast`, `ssh` | the `CloudApi` trait every provider implements, with the Vast.ai REST client; `ssh` and `scp` calls |
 | `cost` | limits, the owner's choice of machine, price quotes to confirm, spending record |
 | `voices`, `models` | saved voices, backup files; pinned model versions |
 | `jobs` | queues, progress, cancel, state on disk |
 | `python_env` | installation of the speech software |
-| `store`, `secrets`, `system`, `error` | files, API key, operating system, errors |
+| `store`, `secrets`, `system`, `error` | files, provider keys, operating system, errors |
 
 ## Main patterns
 
 - **Traits at every outside boundary** (`System`, `Keyring`, `Capture`, `EngineFactory`,
   `ShellProvider`, `CloudProvider`, `Downloader`). The real ones are put together in
   `launch::real_parts`; tests put fakes in their place.
+- **One trait, four providers.** Vast.ai, GPU.ai, Packet.ai and RunPod all implement
+  `CloudApi`. What differs is in one table, `ProviderKind::capabilities` (how a machine
+  ends, whether the bill can be read, whether it was checked against the live service),
+  and in `rental::onstart` (the start script of each). A provider is used only when its
+  key is set. One that lacks the timer or the bill reading, or is unverified, shows the
+  risk under the price and needs the owner's confirmation each rental (Vast.ai never
+  does). GPU.ai ends a machine at one deadline, the run-time limit plus the window
+  rounded up to whole hours; RunPod's pod ends when its script ends; Packet.ai has no
+  timer, so only the laptop destroys it and the cost stays an estimate.
 - **Quote, then confirm.** A rental needs a quote issued less than ten minutes earlier,
   under unchanged limits. Its worst-case cost is reserved in a ledger before renting.
 - **Always destroy.** `rental::Rental::run` destroys the machine on success, error,
@@ -65,10 +76,15 @@ of `jobs`.
   such files are repaired and kept.
 - **Resume by content.** Each sentence clip is named after a hash of text, voice and
   model, so an interrupted or edited episode renders only what is missing.
+- **The script document.** `script.md` in the voice's folder lists every sentence under
+  a `# <style>: <direction>` heading. Edits outside the app are read back; a line that
+  cannot be used is listed as an error, never guessed; the file is rewritten only when
+  the owner asks. Opening it uses the identifier of the voice, never its name.
 - **Two queues.** One job at a time on the laptop, one at a time in the cloud.
 
-## Requests
+## No server
 
-The server accepts only its own `Host`. Changes also need the right `Origin` and a
-token that is new at every start and written into the page. Bodies are limited to 2 MB,
-except the upload of a recording (512 MB, written to disk as it arrives).
+The app opens no port and no web page (`tests/no_listener.rs` checks the sources).
+The only network traffic is to the providers the owner has set a key for, to download
+models, and over SSH to a rented machine. Imports are limited to 512 MB, copied in
+pieces under a new identifier after a check of their first bytes.

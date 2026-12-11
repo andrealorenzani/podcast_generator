@@ -9,6 +9,7 @@
 //! without recording again.
 
 pub mod device;
+pub mod script_doc;
 pub mod scripts;
 pub mod take_file;
 
@@ -119,6 +120,7 @@ pub fn create_set(
     };
     create_private_dir(&data.recording(set.id))?;
     save_set(data, &set)?;
+    script_doc::write(data, set.id, &set.name, false)?;
     Ok(set)
 }
 
@@ -167,8 +169,13 @@ pub fn latest_takes(data: &DataDir, id: Uuid, language: Language) -> Result<Vec<
     Ok(latest.into_values().collect())
 }
 
-fn find_sentence(language: Language, sentence: &str) -> Result<scripts::Sentence> {
-    scripts::sentences(language)
+fn find_sentence(
+    data: &DataDir,
+    set: Uuid,
+    language: Language,
+    sentence: &str,
+) -> Result<scripts::Sentence> {
+    script_doc::sentences(data, set, language)
         .into_iter()
         .find(|s| s.id == sentence)
         .ok_or_else(|| Error::NotFound("no such sentence".into()))
@@ -222,7 +229,7 @@ pub fn save_take(
     audio: &Audio,
 ) -> Result<Take> {
     load_set(data, id)?;
-    let sentence = find_sentence(language, sentence)?;
+    let sentence = find_sentence(data, id, language, sentence)?;
     let folder = language_dir(data, id, language);
     create_private_dir(&folder)?;
     let file = next_file(&folder, &takes(data, id, language)?, &sentence.id);
@@ -240,7 +247,7 @@ pub fn adopt_take(
     clip: &Path,
 ) -> Result<Take> {
     load_set(data, id)?;
-    let sentence = find_sentence(language, sentence)?;
+    let sentence = find_sentence(data, id, language, sentence)?;
     let audio = read_wav(clip)?;
     let folder = language_dir(data, id, language);
     create_private_dir(&folder)?;
@@ -251,7 +258,7 @@ pub fn adopt_take(
 
 /// Adds the take that the recorder has written to disk.
 pub fn finish_take(data: &DataDir, subject: &Subject, path: &Path) -> Result<Take> {
-    let sentence = find_sentence(subject.language, &subject.sentence)?;
+    let sentence = find_sentence(data, subject.set, subject.language, &subject.sentence)?;
     let file = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -295,7 +302,7 @@ fn recover_one(data: &DataDir, id: Uuid, language: Language, part: &Path) -> Res
     };
     let sentence = file
         .rsplit_once("-t")
-        .and_then(|(sentence, _)| find_sentence(language, sentence).ok());
+        .and_then(|(sentence, _)| find_sentence(data, id, language, sentence).ok());
     let Some(sentence) = sentence else {
         return Ok(false);
     };
@@ -320,7 +327,7 @@ pub fn progress(data: &DataDir, id: Uuid) -> Result<Vec<Progress>> {
                 .into_iter()
                 .filter(Take::usable)
                 .collect();
-            let all = scripts::sentences(language);
+            let all = script_doc::sentences(data, id, language);
             let minutes = |takes: &mut dyn Iterator<Item = &Take>| {
                 takes.map(|t| t.seconds).sum::<f64>() / 60.0
             };
@@ -403,7 +410,7 @@ impl Recorder {
         channel: u16,
         subject: Subject,
     ) -> Result<()> {
-        find_sentence(subject.language, &subject.sentence)?;
+        find_sentence(data, subject.set, subject.language, &subject.sentence)?;
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if active.is_some() {
             return Err(refused("a recording is already running"));

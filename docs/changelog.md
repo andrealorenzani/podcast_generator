@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0 — 2026-12-11 18:09 +0000
+
+### Added
+- Business (0.4.0 scope): the recording script shown as one markdown document with a `#` heading per emotional style, opened with a button in a markdown application (REQ-117 to REQ-119); a git-ignored comparison of the GPU providers (REQ-116).
+- GPU.ai, Packet.ai and RunPod as cloud providers beside Vast.ai, under the same cost-safety rules: selectable offers, costs shown before renting, destruction as soon as the result is downloaded, catch-up after a restart, keys kept secret (REQ-108 to REQ-115). Not verified on the live services; Packet.ai needs the owner's risk confirmation at each rental.
+- Linux desktop entry (`voice-podcast.desktop`), a macOS application bundle and a Windows shortcut zip, built by CI (unsigned, not tested).
+
+### Changed
+- Business: the user interface is a native Rust window instead of a web page, with every function kept (REQ-001, REQ-107).
+- Architecture: the 0.4.0 design in `docs/architecture.md` and its sub-documents `docs/architecture-ui.md` (native window, markdown script) and `docs/architecture-providers.md` (one deadline per rental, one-off access keys, confirmation before each rental); the provider comparison in the git-ignored `docs/provider-comparison.md`.
+- Code: the window (`src/ui*`) replaces the web layer; the providers (`src/providers*`) and the markdown script (`src/recording/script_doc.rs`) are new; `docs/code.md`, `docs/code-modules.md` and `ai-docs/code.md` rewritten.
+- Licences: `deny.toml` allows OFL-1.1 and Ubuntu-font-1.0 for the fonts built into the window library.
+
+### Removed
+- The local web server, its page, its API and its tests; the app opens no port and no browser. The `axum` and `tokio` crates remain dev-dependencies, for the fake Vast.ai server.
+
+### Workflow
+- `scripts/docs-check.sh` skips git-ignored sub-documents; the clone-workflow template and the history in `docs/workflow.md` were updated.
+
 ## 0.3.0 — 2026-12-11 16:30 +0000
 
 ### Added

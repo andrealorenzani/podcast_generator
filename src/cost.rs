@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{Result, invalid, refused};
+use crate::providers::ProviderKind;
 use crate::settings::ModelSize;
 use crate::store::{read_json_or_default, write_json};
 use crate::training::Plan;
@@ -75,6 +76,8 @@ pub struct RentalInput {
     pub wait_hours: Option<f64>,
     /// The offer picked from the list; without it the cheapest one is taken.
     pub offer_id: Option<u64>,
+    /// The provider of the offer picked: ids are only meaningful within a provider.
+    pub provider: Option<ProviderKind>,
 }
 
 /// The complete choice about a rented machine.
@@ -87,6 +90,7 @@ pub struct RentalOptions {
     pub max_hours: f64,
     pub wait_hours: f64,
     pub offer_id: Option<u64>,
+    pub provider: Option<ProviderKind>,
 }
 
 /// What a kind of job needs from a machine.
@@ -113,6 +117,7 @@ impl RentalInput {
             max_hours: self.max_hours.unwrap_or(limits.max_hours),
             wait_hours: self.wait_hours.unwrap_or(DEFAULT_WAIT_HOURS),
             offer_id: self.offer_id,
+            provider: self.provider,
         };
         if !WAIT_HOURS.contains(&options.wait_hours) {
             return Err(invalid(
@@ -195,6 +200,11 @@ pub struct Quote {
     pub expires_at: u64,
     /// Warnings the owner must see before confirming.
     pub notices: Vec<String>,
+    /// The deadline the provider fixes at creation, in whole hours (GPU.ai only).
+    pub deadline_hours: Option<u64>,
+    /// The risks of this provider, which the owner must accept for this rental.
+    pub risks: Vec<String>,
+    pub needs_risk_confirmation: bool,
     /// The Settings the quote was made with.
     #[serde(skip)]
     pub limits: Limits,
@@ -239,7 +249,11 @@ impl QuoteBook {
             return Err(refused("this offer costs more than your price limit"));
         }
         let total = |hours| estimate_total(&offer, hours, rental.disk_gb, model_gb);
-        let worst_case_cost = total(rental.max_hours + rental.wait_hours);
+        // GPU.ai bills to its one deadline, in whole hours.
+        let deadline_hours = (offer.provider == ProviderKind::GpuAi)
+            .then(|| (rental.max_hours + rental.wait_hours).ceil().max(1.0) as u64);
+        let worst_case_cost =
+            total(deadline_hours.map_or(rental.max_hours + rental.wait_hours, |h| h as f64));
         if worst_case_cost > limits.spending_limit {
             return Err(refused(format!(
                 "this rental could cost {worst_case_cost:.2} USD, more than your spending limit of \
@@ -249,6 +263,10 @@ impl QuoteBook {
             )));
         }
         let waiting_cost = offer.price_per_hour * rental.wait_hours;
+        let risks = offer
+            .provider
+            .risks(deadline_hours, worst_case_cost, rental.wait_hours);
+        let needs_risk_confirmation = offer.provider.needs_risk_confirmation();
         let quote = Quote {
             id: Uuid::new_v4(),
             purpose,
@@ -262,6 +280,9 @@ impl QuoteBook {
             worst_case_cost,
             expires_at: now + QUOTE_SECONDS,
             notices,
+            deadline_hours,
+            risks,
+            needs_risk_confirmation,
             limits,
             model_size,
             training,
@@ -270,6 +291,13 @@ impl QuoteBook {
         quotes.retain(|_, q| q.expires_at >= now);
         quotes.insert(quote.id, quote.clone());
         Ok(quote)
+    }
+
+    /// Whether the quote exists, is still valid and asks for the owner's acceptance of a
+    /// risk; it is not consumed.
+    pub fn needs_risk_confirmation(&self, id: Uuid) -> Option<bool> {
+        let quotes = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
+        quotes.get(&id).map(|q| q.needs_risk_confirmation)
     }
 
     /// The owner's confirmation. A quote works once, before it expires, and only while
@@ -313,6 +341,9 @@ pub struct Entry {
     /// dismissed the message yet.
     #[serde(default)]
     pub lost: bool,
+    /// The provider of the machine; Vast.ai for rentals made before 0.4.0.
+    #[serde(default)]
+    pub provider: ProviderKind,
 }
 
 impl Entry {
@@ -327,6 +358,7 @@ impl Entry {
             started: 0,
             title: String::new(),
             lost: false,
+            provider: ProviderKind::Vast,
         }
     }
 }
@@ -510,6 +542,7 @@ mod tests {
             max_price_per_hour: Some(1.5),
             max_hours: Some(2.0),
             offer_id: Some(7),
+            provider: None,
         }
         .resolve(NEEDS, &limits)
         .unwrap();

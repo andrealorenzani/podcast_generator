@@ -15,6 +15,7 @@ use crate::cost::Entry;
 use crate::error::{Error, Result, refused};
 use crate::generation::Manifest;
 use crate::jobs::{Job, Monitor};
+use crate::providers::ProviderKind;
 use crate::rental::{Record, Task, destroy_and_confirm, ours, record};
 use crate::training::TrainingRun;
 use crate::vast::{Charge, Instance};
@@ -38,6 +39,7 @@ pub enum InstanceState {
 /// A rented machine as shown to the owner.
 #[derive(Debug, Serialize)]
 pub struct RentedInstance {
+    pub provider: ProviderKind,
     pub id: u64,
     pub status: String,
     pub price_per_hour: f64,
@@ -83,14 +85,38 @@ fn belongs_to(record: &Record, instance: &Instance) -> bool {
     record.instance == Some(instance.id) || record.label() == instance.label
 }
 
+/// Whether a record is the one of this provider's instance.
+fn belongs_to_on(kind: ProviderKind, record: &Record, instance: &Instance) -> bool {
+    record.provider == kind && belongs_to(record, instance)
+}
+
 impl App {
     /// Every machine this app has rented that still exists. Without a key there can be
     /// none that the app is able to see.
     pub fn instances(&self) -> Result<Vec<RentedInstance>> {
-        if self.keys.get().is_none() {
-            return Ok(Vec::new());
+        let providers = self.keyed_providers();
+        let mut out = Vec::new();
+        let (mut answered, mut last) = (0, None);
+        for kind in &providers {
+            match self.instances_of(*kind) {
+                Ok(found) => {
+                    answered += 1;
+                    out.extend(found);
+                }
+                Err(error) => {
+                    tracing::warn!("cannot list the machines of {}: {error}", kind.name());
+                    last = Some(error);
+                }
+            }
         }
-        let api = self.cloud_api()?;
+        match last {
+            Some(error) if answered == 0 => Err(error),
+            _ => Ok(out),
+        }
+    }
+
+    fn instances_of(&self, kind: ProviderKind) -> Result<Vec<RentedInstance>> {
+        let api = self.cloud_api_for(kind)?;
         let found = ours(api.as_ref())?;
         if found.is_empty() {
             return Ok(Vec::new());
@@ -105,7 +131,7 @@ impl App {
         Ok(found
             .into_iter()
             .map(|instance| {
-                let record = records.iter().find(|r| belongs_to(r, &instance));
+                let record = records.iter().find(|r| belongs_to_on(kind, r, &instance));
                 let job = jobs
                     .iter()
                     .find(|j| instance.label == format!("{}{}", crate::rental::LABEL_PREFIX, j.id));
@@ -141,6 +167,7 @@ impl App {
                     _ => (InstanceState::Idle, "no job of this app is using it"),
                 };
                 RentedInstance {
+                    provider: kind,
                     cost_so_far: hours * instance.price_per_hour,
                     billed: billed(&charges, instance.id),
                     state,
@@ -209,11 +236,11 @@ impl App {
 
     /// Destroys a machine the owner chose in the list. A working one is stopped from its
     /// job instead.
-    pub fn destroy_instance(&self, id: u64) -> Result<()> {
+    pub fn destroy_instance(&self, provider: ProviderKind, id: u64) -> Result<()> {
         let listed = self.instances()?;
         let instance = listed
             .iter()
-            .find(|i| i.id == id)
+            .find(|i| i.id == id && i.provider == provider)
             .ok_or_else(|| refused("this is not a rented machine of this app"))?;
         if instance.state == InstanceState::Working {
             return Err(refused(
@@ -226,11 +253,11 @@ impl App {
             // It may end by itself between the two calls.
             let _ = self.jobs.cancel(job);
         }
-        let api = self.cloud_api()?;
+        let api = self.cloud_api_for(provider)?;
         destroy_and_confirm(api.as_ref(), id, self.timing)?;
-        let record = record::all(&self.data)?
-            .into_iter()
-            .find(|r| r.instance == Some(id) || Some(r.job) == instance.job);
+        let record = record::all(&self.data)?.into_iter().find(|r| {
+            r.provider == provider && (r.instance == Some(id) || Some(r.job) == instance.job)
+        });
         match record {
             Some(record) => {
                 let cost = record.hours(self.system.now()) * record.price_per_hour;
@@ -249,23 +276,51 @@ impl App {
     /// The only machine destroyed here is one whose results are already on this
     /// computer and that could not be destroyed at the time.
     pub fn catch_up(self: &Arc<Self>) -> Result<Vec<Job>> {
-        if self.keys.get().is_none() {
-            return Ok(Vec::new());
-        }
         let records: Vec<Record> = record::all(&self.data)?
             .into_iter()
             .filter(|r| !self.jobs.get(r.job).is_ok_and(|j| j.state.is_active()))
             .collect();
-        if records.is_empty() {
-            return Ok(Vec::new());
+        let mut taken_up = Vec::new();
+        let mut last = None;
+        for kind in self.keyed_providers() {
+            let mine: Vec<Record> = records
+                .iter()
+                .filter(|r| r.provider == kind)
+                .cloned()
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            match self.catch_up_provider(kind, mine) {
+                Ok(jobs) => taken_up.extend(jobs),
+                Err(error) => {
+                    tracing::warn!("cannot look at the machines of {}: {error}", kind.name());
+                    last = Some(error);
+                }
+            }
         }
-        let api = self.cloud_api()?;
+        match last {
+            Some(error) if taken_up.is_empty() => Err(error),
+            _ => Ok(taken_up),
+        }
+    }
+
+    fn catch_up_provider(
+        self: &Arc<Self>,
+        kind: ProviderKind,
+        records: Vec<Record>,
+    ) -> Result<Vec<Job>> {
+        let api = self.cloud_api_for(kind)?;
         let instances = api.list_instances()?;
         let mut taken_up = Vec::new();
         for mut record in records {
             let folder = self.data.job_work(record.job);
             let Some(instance) = instances.iter().find(|i| belongs_to(&record, i)) else {
-                // Destroyed by its timer, by hand, or never created.
+                // Destroyed by its timer, by hand, or never created: anything the
+                // provider still keeps for it (a one-off key) is removed.
+                if let Err(error) = api.forget(&record.label()) {
+                    tracing::warn!("{error}");
+                }
                 let cost = if record.instance.is_some() {
                     record.hours(self.system.now()) * record.price_per_hour
                 } else {
@@ -302,6 +357,7 @@ impl App {
                 if record.window_hours > 0.0 {
                     match destroy_and_confirm(api.as_ref(), instance.id, self.timing) {
                         Ok(()) => {
+                            let _ = api.forget(&record.label());
                             let cost = record.hours(self.system.now()) * record.price_per_hour;
                             self.ledger.settle(record.job, cost)?;
                             Record::remove(&folder);
@@ -330,7 +386,7 @@ impl App {
     }
 
     fn take_up(self: &Arc<Self>, record: &Record) -> Result<Job> {
-        let api = self.cloud_api()?;
+        let api = self.cloud_api_for(record.provider)?;
         let app = self.clone();
         let record = record.clone();
         match record.task.clone() {
@@ -371,14 +427,20 @@ impl App {
     pub fn costs(&self) -> Result<Costs> {
         let mut note = None;
         let entries = self.ledger.entries()?;
-        if self.keys.get().is_some() && !entries.is_empty() {
+        if !entries.is_empty() {
             let since = entries.iter().map(|e| e.started).min().unwrap_or(0);
-            match self.cloud_api()?.charges(since) {
-                Ok(charges) => self.ledger.set_billed(&charges)?,
-                Err(error) => {
-                    note = Some(format!(
-                        "Vast.ai did not give the billed amounts, so these are estimates ({error})."
-                    ));
+            for kind in self.keyed_providers() {
+                if !kind.capabilities().billing {
+                    continue;
+                }
+                match self.cloud_api_for(kind).and_then(|api| api.charges(since)) {
+                    Ok(charges) => self.ledger.set_billed(&charges)?,
+                    Err(error) => {
+                        note = Some(format!(
+                            "{} did not give the billed amounts, so these are estimates ({error}).",
+                            kind.name()
+                        ));
+                    }
                 }
             }
         }

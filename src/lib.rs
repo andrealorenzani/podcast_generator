@@ -19,6 +19,7 @@ pub mod imports;
 pub mod jobs;
 pub mod launch;
 pub mod models;
+pub mod providers;
 pub mod python_env;
 pub mod recording;
 pub mod rental;
@@ -29,9 +30,9 @@ pub mod store;
 pub mod system;
 pub mod text;
 pub mod training;
+pub mod ui;
 pub mod vast;
 pub mod voices;
-pub mod web;
 
 #[cfg(test)]
 mod testkit;

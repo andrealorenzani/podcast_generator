@@ -110,6 +110,7 @@ impl World {
             uploaded: true,
             finished: false,
             task: task(),
+            provider: Default::default(),
         };
         record.instance = Some(self.cloud.add_instance(&record.label()));
         record.save(&self.folder()).unwrap();
@@ -530,13 +531,22 @@ fn a_machine_that_never_starts_is_destroyed() {
 // covers: REQ-027, REQ-013, REQ-002
 #[test]
 fn the_start_script_has_the_one_off_key_and_the_timer() {
-    let script = onstart("ssh-ed25519 AAAAC3Nza+/x= voice-podcast", 3600, 7200).unwrap();
+    let script = onstart(
+        crate::providers::ProviderKind::Vast,
+        "ssh-ed25519 AAAAC3Nza+/x= voice-podcast",
+        3600,
+        7200,
+    )
+    .unwrap();
     assert!(script.contains("authorized_keys"));
     assert!(script.contains("+ 3600))") && script.contains("ready + 7200"));
     // The timer uses the key of the instance, never the account key.
     assert!(script.contains("CONTAINER_API_KEY"));
     for bad in ["ssh-ed25519 x'; rm -rf /", "not a key", "ssh-rsa $(x)"] {
-        assert!(onstart(bad, 1, 1).is_err(), "{bad}");
+        assert!(
+            onstart(crate::providers::ProviderKind::Vast, bad, 1, 1).is_err(),
+            "{bad}"
+        );
     }
     assert!(IMAGE.contains("@sha256:"));
 }
@@ -545,15 +555,29 @@ fn the_start_script_has_the_one_off_key_and_the_timer() {
 #[cfg(unix)]
 #[test]
 fn the_start_script_of_the_instance_is_valid_shell_without_our_key() {
-    let script = onstart("ssh-ed25519 AAAAC3Nza+/= voice-podcast", 21_600, 10_800).unwrap();
+    let script = onstart(
+        crate::providers::ProviderKind::Vast,
+        "ssh-ed25519 AAAAC3Nza+/= voice-podcast",
+        21_600,
+        10_800,
+    )
+    .unwrap();
     let check = std::process::Command::new("sh")
         .args(["-n", "-c", &script])
         .status()
         .unwrap();
     assert!(check.success(), "{script}");
     assert!(script.contains("+ 21600))") && script.contains("CONTAINER_API_KEY"));
-    assert!(onstart("ssh-ed25519 AAA'; rm -rf / #", 1, 1).is_err());
-    assert!(onstart("not a key", 1, 1).is_err());
+    assert!(
+        onstart(
+            crate::providers::ProviderKind::Vast,
+            "ssh-ed25519 AAA'; rm -rf / #",
+            1,
+            1
+        )
+        .is_err()
+    );
+    assert!(onstart(crate::providers::ProviderKind::Vast, "not a key", 1, 1).is_err());
 }
 
 /// Runs the timer of the instance with a clock that only `sleep` moves, from second

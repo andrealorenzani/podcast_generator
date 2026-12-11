@@ -16,6 +16,8 @@ pub trait System: Send + Sync {
     fn keep_awake(&self, reason: &str) -> std::result::Result<Box<dyn Any>, String>;
     /// Shows a desktop notification; failures are ignored.
     fn notify(&self, title: &str, body: &str);
+    /// Opens a file in the application the owner chose for its type.
+    fn open_path(&self, path: &Path) -> std::result::Result<(), String>;
     /// Seconds since the Unix epoch.
     fn now(&self) -> u64 {
         SystemTime::now()
@@ -40,6 +42,10 @@ impl System for RealSystem {
 
     fn keep_awake(&self, reason: &str) -> std::result::Result<Box<dyn Any>, String> {
         sleep::block(reason)
+    }
+
+    fn open_path(&self, path: &Path) -> std::result::Result<(), String> {
+        open::that_detached(path).map_err(|e| e.to_string())
     }
 
     fn notify(&self, title: &str, body: &str) {

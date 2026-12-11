@@ -14,9 +14,12 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Training parameters behind the presets** — the detail presets (quick, standard, detailed, maximum) need their epochs, checkpoints and other training settings fixed by measurement, because the time and cost shown to the owner depend on them (source: 0.2.0, training questions plan).
 - **Per-line emotion tag in the editor** — each script line gets an emotion tag passed to the speech model; first check whether the upstream model accepts an instruction input. Emotions are recorded from 0.2.0, the tag comes later (source: 0.2.0, owner decision, architecture plan).
 - **Overlap cut-point marks** — the overlap and interruption marks are built; choosing the exact cut position of an interruption is postponed: the cut is at the middle of the previous turn (business decision D42) (source: 0.3.0, postponed from the 0.3.0 request).
+- **Screen reader access** — the 0.4.0 native window has no accessibility support (screen readers); add it once the window is in use (source: 0.4.0, architecture future work).
+- **Per-sentence tone mark** — a tone mark on each sentence of a script, after the 0.4.0 emotional styles (source: 0.4.0, architecture future work).
 
 ## Performance
 
+- **Editor speed** — the editor's speed is unmeasured: the 16 ms target for 1,000 turns has not been measured; measure it with the native window (source: 0.4.0, architecture future work).
 - **Local speed on the owner's laptop** — the generation speed (at most 5 hours of processing per hour of audio, REQ-007) and the memory of the CPU path are unknown until measured on the real machine with the speed check; the measurement decides whether the 0.6B model or cloud rendering is the default for long episodes (source: 0.1.0, known limitation).
 - **Speed check input** — the speed check needs a voice or one recorded sentence (source: 0.1.0, known limitation).
 - **Cost of long jobs** — longer recordings and detailed training presets can cost more than the 6 USD per job default, which then blocks the job until the owner raises it in Settings; the default may need a new value after measurement (source: 0.2.0, risk).
@@ -38,27 +41,41 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Owner acceptance after 0.2.0** — one real training with the new questions, a closed-app catch-up, one cloud render with a chosen offer, and a check that no instance is left; live steps with the owner's approval (source: 0.2.0, owner acceptance plan).
 - **Cloud estimate model size** — the rough cloud estimate at the top of the encoding popup uses the model size in Settings, while the offers and the price use the voice's own model; make them agree (source: 0.2.0, code review).
 - **Crash during a download** — a crash of the app while a result is downloading still destroys the rented machine; a failed download inside a running app keeps it (source: 0.2.0, known limitation).
-- **Offers table and rented-machines banner** — the offers table and the banner with entries were not exercised in a browser; check them by hand before the first rental (source: 0.2.0, known limitation).
 - **Home folder as a git repository** — when the home folder is itself a git repository, the default data folder is refused; use `--data-dir` outside any repository until the rule is refined (source: 0.2.0, known limitation).
 - **Disk space for the speech software** — the app refuses to install it below 35 GB free (REQ-004), and the owner's laptop is reported to have about 19 GB free, so the install is blocked there until space is freed (source: 0.1.0, known limitation).
 - **Recording sentences repeat parts** — some script sentences repeat parts of others (source: 0.1.0, known limitation).
-- **Automated browser test of the page** — the page is checked by hand only (source: 0.1.0, known limitation).
 - **Legal checks** — consent validity and the disclosure rules of podcast platforms and the EU artificial-intelligence regulation are the owner's responsibility; the app does not check them (source: 0.1.0, known limitation).
 - **Owner acceptance** — the owner's listening test, a real sound-card recording and the laptop speed against REQ-007 are still to be done by the owner (source: 0.1.0, delivery phases).
 - **Owner acceptance after 0.3.0** — one real training with a download and destruction at once, one case of a download window ending with the laptop off, one cloud render, one external recording import, one listened overlap render, and a check that no instance is left; live steps with the owner's approval (source: 0.3.0, owner acceptance plan).
+- **Owner acceptance after 0.4.0** — live, with the owner's approval: one rental and destruction on each new provider (GPU.ai, Packet.ai, RunPod), a check that no instance is left (for Packet.ai, that nothing bills after destroy), and a check of the window screen by screen on a real display (source: 0.4.0, owner acceptance plan).
+- **In-app audio preview** — audio previews open in the system player; a player inside the window would keep the work in one place (source: 0.4.0, known limitation).
+- **Recording script reader** — the hand-written markdown reader handles only `- ` list items; extend it only if the scripts need more (source: 0.4.0, known limitation).
 - **Download window extension** — a heartbeat that extends the download window while a download runs, with a cost cap (source: 0.3.0, architecture future work).
-- **Imported audio hardening** — the MP3 and WAV decoders for imported clips are to be fuzzed, since they read untrusted files (source: 0.3.0, architecture future work).
+- **Fuzzing of untrusted input** — the MP3 and WAV decoders for imported clips and the markdown reader for scripts read untrusted files and are to be fuzzed (source: 0.3.0, architecture future work; markdown reader added in 0.4.0).
+- **Live checks per rental provider** — with the owner's approval, check GPU.ai, Packet.ai and RunPod on the live service (the end of the machine, the SSH path, the cost reading); after the checks, drop the RunPod and GPU.ai confirmations before each rental (source: 0.4.0, architecture future work).
+- **Packet.ai SSH connection** — the schema of the connection call is unverified; if the live check fails, Packet.ai is not offered (source: 0.4.0, architecture future work).
+- **GPU.ai billing start and cost unit** — whether billing starts before `running`, and the currency of `cost_cents`, are unverified (source: 0.4.0, architecture future work).
 - **Live checks for 0.3.0** — the on-machine destroy timer, the speech recogniser on real imported recordings (pause and match thresholds are estimates) and sleep blocking on macOS and Windows (never run) must be verified on real machines (source: 0.3.0, live-check list).
 - **Download cut at the end of the window** — a download still running when the window ends is cut and its result is lost; the way to keep it (wait for the download, or extend the window) is to be decided (source: 0.3.0, known limitation).
 
+## Packaging
+
+- **Per-user installers** — installers for macOS, Windows and Linux for each user, after the 0.4.0 launchers (desktop entry, application bundle, shortcut) (source: 0.4.0, architecture future work).
+- **Windows shortcut target** — the shortcut targets the executable file name only and may not resolve after the archive is unzipped; use a path that survives unzipping (source: 0.4.0, known limitation).
+- **Code signing** — signed macOS and Windows builds; deferred for its cost (source: 0.4.0, architecture future work; macOS and Windows builds are unsigned in 0.4.0).
+
 ## Workflow
 
+- **Release snapshot skips ignored files** — the release snapshot script must skip git-ignored files, so the provider comparison does not enter `releases/` (source: 0.4.0, architecture future work).
+- **Largest files** — `ui/voices.rs`, `app/cloud.rs`, `imports.rs` and `rental.rs` are to be split at the release pass (source: 0.4.0, code review).
+- **Server crates kept for tests** — `axum` and `tokio` remain dev-dependencies for the fake Vast.ai server; replace them with a lighter test double if they become a burden (source: 0.4.0, known limitation).
 - **CI action pinning** — pinning the CI action versions is to be considered (source: 0.1.0, architecture review). The Linux build runners install `libasound2-dev` and `libdbus-1-dev`, and `cargo deny check` runs in CI (source: 0.3.0, delivered).
 - **Windows and macOS builds** — they are produced by CI but not compiled or run locally; check the first CI results (source: 0.1.0, known limitation).
 - **Document name for the download window** — rename `docs/architecture-cloud-storage.md` to `docs/architecture-download-window.md`, with its links and the architect's index (source: 0.3.0, documentation review).
 
 ## Licence
 
+- **Bundled font licences** — the fonts bundled with the native window are to be checked before release (source: 0.4.0, architecture future work).
 - **Local C runtime** — a third-party C runtime for local rendering is considered only if its licence allows commercial use and it loads fine-tuned checkpoints; its licence is not yet verified (source: 0.1.0, open licence question).
 
 ## Not planned

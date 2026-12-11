@@ -21,6 +21,9 @@ fn filter() -> OfferFilter {
 
 fn spec() -> CreateSpec {
     CreateSpec {
+        public_key: String::new(),
+        max_seconds: 3600,
+        wait_seconds: 3600,
         image: "image".into(),
         disk_gb: 60,
         onstart: "echo".into(),

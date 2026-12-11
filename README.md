@@ -1,36 +1,47 @@
 # Voice Podcast
 
-![version](https://img.shields.io/badge/version-0.3.0-blue)
+![version](https://img.shields.io/badge/version-0.4.0-blue)
 ![build](https://github.com/andrealorenzani/podcast_generator/actions/workflows/build.yml/badge.svg)
-![coverage](https://img.shields.io/badge/coverage-95.6%25-brightgreen)
+![coverage](https://img.shields.io/badge/coverage-91.6%25-green)
 ![rust](https://img.shields.io/badge/rust-1.100%2B-orange)
 ![licence](https://img.shields.io/badge/licence-GPL--3.0-blue)
-![axum](https://img.shields.io/badge/axum-0.8.9-blue)
-![tokio](https://img.shields.io/badge/tokio-1.54.1-blue)
+![eframe](https://img.shields.io/badge/eframe-0.38.0-blue)
 ![cpal](https://img.shields.io/badge/cpal-0.18.2-blue)
 ![rubato](https://img.shields.io/badge/rubato-5.1.1-blue)
 ![reqwest](https://img.shields.io/badge/reqwest-0.13.5-blue)
-![keyring](https://img.shields.io/badge/keyring-4.2.0-blue)
+![keyring-core](https://img.shields.io/badge/keyring--core-1.0.0-blue)
 
 ## What it is
 
-Voice Podcast is a program for one laptop that turns a written dialogue into a podcast
+Voice Podcast is a desktop program for one laptop that turns a written dialogue into a podcast
 audio file, in Italian or English. You write the episode in a large text editor, with one
 colour per speaker, and press **Encode**. The voices can be your own voice, trained once
 from your recordings, other voices trained the same way, or voices described in words.
 Episodes are rendered on the laptop or, when the laptop is too slow, on a rented cloud GPU
-(Vast.ai). Spending is kept under limits you set, and every rented machine is destroyed
-when its work ends. A finished result waits on the machine for a download window you choose (1 to 24 hours, 3 by default), and the machine is destroyed as soon as the download is verified. The app is a local web page served on 127.0.0.1: no account and no
-online service are needed, except for cloud rendering.
+from Vast.ai, GPU.ai, Packet.ai or RunPod. Spending is kept under limits you set, and every
+rented machine is destroyed when its work ends. A finished result waits on the machine for a
+download window you choose (1 to 24 hours, 3 by default), and the machine is destroyed as soon
+as the download is verified. The program runs in its own window: no account and no online
+service are needed, except for cloud rendering.
 
 ## Installation
 
-**Prebuilt executables** for Linux, macOS and Windows are published on the Releases page of
-the project's GitHub repository with each version, and built by GitHub Actions.
+**Prebuilt executables** are published on the Releases page of the project's GitHub
+repository with each version, and built by GitHub Actions:
 
-**From source** (needs a recent stable Rust, 1.100 or newer):
+- Linux: the executable and a desktop entry (`voice-podcast.desktop`).
+- macOS: an application bundle (`Voice Podcast.app`), zipped.
+- Windows: an archive with the executable and a shortcut (`Voice Podcast.lnk`).
 
-On Linux, install the ALSA and D-Bus development files first: `sudo apt-get install libasound2-dev libdbus-1-dev`.
+The macOS and Windows builds are made by CI, are unsigned and are not tested by the owner.
+
+**From source** (needs a recent stable Rust, 1.100 or newer). On Linux, install the libraries
+of the window and of the audio and keyring code first:
+
+```sh
+sudo apt-get install libasound2-dev libdbus-1-dev libxkbcommon-dev libwayland-dev \
+  libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev libegl1-mesa-dev
+```
 
 ```sh
 cargo build --release
@@ -39,8 +50,9 @@ cargo build --release
 
 ## Usage
 
-The page opens in your browser. Options: `--data-dir`, `--port`, `--no-browser` and
-`--install-launcher` (run `--help` for all of them).
+The program opens its window at once. Options: `--data-dir <folder>` (where recordings, voices
+and episodes are kept), `--install-launcher` (adds the Linux desktop entry to the applications
+menu) and `--help` for all of them.
 
 - Your recordings, voices, episodes and settings are kept in the `voice-podcast/` folder of
   your user data folder (`~/.local/share` on Linux).
@@ -52,27 +64,43 @@ The page opens in your browser. Options: `--data-dir`, `--port`, `--no-browser` 
   to the sentences of the script.
 - Overlapping turns and interruptions are written in the script with an `[overlap]` or
   `[interrupt]` mark at the start of a turn (in XML: `overlap="yes"` or `interrupt="yes"`).
-- Cloud rendering needs a Vast.ai account with an API key, and the `ssh`, `scp` and
-  `ssh-keygen` programs.
+- The recording script is shown as one markdown document, with a `#` heading per emotional
+  style; a button opens it in a markdown application.
+- Cloud rendering and training need an account and an API key with one of the providers:
+  - **Vast.ai**: an API key, and the `ssh`, `scp` and `ssh-keygen` programs.
+  - **GPU.ai**: an API key; its server deadline ends the machine at the end of the run and waiting time.
+  - **Packet.ai**: an API key, and your SSH key registered once in its console. Packet.ai has no
+    timer and no cost reading, so each rental asks for your risk confirmation: if the laptop is
+    off, the machine keeps running and billing until you destroy it.
+  - **RunPod**: an API key. Each rental uses a one-off public key.
+  - GPU.ai and RunPod are not yet verified on the live services; the owner checks each one
+    with one rental before relying on it. Vast.ai is also tested against a fake server only.
 
 ## Latest changes
 
+- **0.4.0** — the program has its own native window instead of a web page, with no local server
+  and no browser; GPU.ai, Packet.ai and RunPod join Vast.ai as cloud providers; the recording script
+  can be opened as a markdown document; the Linux desktop entry, and the macOS and Windows builds
+  made by CI (unsigned, not tested).
 - **0.3.0** — overlapping turns and interruptions in the script; recordings made outside the app can be imported as training clips; a finished rented result waits for the download window you choose, and the rented machine is destroyed after a verified download.
 - **0.2.0** — recordings follow an emotional script, and each take (up to 60 s) is saved as it is recorded; training questions and offers (GPU, memory, disk, price) before each rental; rented machines are found again after the app was closed; the Vast.ai key is kept outside the project; a machine whose finished result cannot be downloaded is kept, and billed, until you retry or destroy it.
-- **0.1.0** — first version: a local app that turns a dialogue in Italian or English into an audio podcast, with your own cloned voice or described voices, rendered on the laptop or on a rented cloud GPU under cost limits.
 
 Older changes: [changelog](docs/changelog.md) and the release notes in [releases](releases/).
 
 ## Known limitations
 
-- Only Ubuntu 24.04 on the owner's laptop is tested. Windows and macOS builds are not tested by the owner; the speech software does not install on Windows.
+- Only Ubuntu 24.04 on the owner's laptop is tested. Windows and macOS builds are not tested by the owner and are unsigned; the speech software does not install on Windows.
+- The Windows shortcut points to the executable file name only, so it may not resolve after the archive is unzipped.
 - The local generation speed on the laptop is not measured yet; the speed check in Settings gives it, and it needs a voice or one recorded sentence.
-- Cloud rental is tested against a fake Vast.ai server only, not yet against the live service.
+- Cloud rental is tested against fake servers only, not yet against the live services of Vast.ai, GPU.ai, Packet.ai and RunPod.
+- Packet.ai has no machine timer and no cost reading; if the laptop is off when a result is waiting, the machine runs until you destroy it.
 - Voice quality is judged by listening only.
 - A take is capped at 60 s; a recording has no total limit.
 - A finished result waits on its rented machine only for the download window. If the laptop is off or the app is closed when the window ends, the machine is destroyed and the result is lost. A download still running at the end of the window is cut.
 - At start-up, a rented machine whose results are already downloaded is destroyed without asking.
 - Overlap lowers the earlier voice only while both voices are heard. Long imported files are cut at their longest pauses, and the matching of imported recordings to script sentences uses estimated thresholds, not yet checked on real recordings.
+- The markdown reader of the recording script handles only `- ` list items.
+- Audio previews open in the system player.
 - Sleep blocking during a render or a download works on Linux only; on macOS and Windows it does not run.
 - Only Italian and English are supported.
 
@@ -86,6 +114,9 @@ Older changes: [changelog](docs/changelog.md) and the release notes in [releases
 ## Licence
 
 Copyright (C) 2026 Andrea Lorenzani. GPL-3.0-only. See [LICENSE](LICENSE).
+
+The window uses fonts built into its library (egui default fonts), under the SIL Open Font
+License 1.1 (OFL-1.1) and the Ubuntu Font Licence 1.0.
 
 ### Ode to the creator
 

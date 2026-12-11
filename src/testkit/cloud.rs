@@ -26,6 +26,7 @@ use crate::vast::{CHARGES_PATH, Charge, CloudApi, CreateSpec, Instance, Offer, O
 
 pub fn offer(id: u64, price_per_hour: f64) -> Offer {
     Offer {
+        provider: crate::providers::ProviderKind::Vast,
         id,
         gpu_name: "RTX 3090".into(),
         gpu_ram_gb: 24.0,

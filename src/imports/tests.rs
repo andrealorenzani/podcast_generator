@@ -307,7 +307,7 @@ fn only_a_clear_match_counts() {
     assert_eq!(script.matching("oggi piove volto"), None);
     assert_eq!(script.matching("qualcosa di completamente diverso"), None);
     // The sentences of the real script are found again.
-    let real = Script::new(Language::En);
+    let real = Script::of(Language::En, scripts::sentences(Language::En));
     let english = scripts::sentences(Language::En);
     for sentence in english.iter().step_by(97) {
         assert_eq!(real.matching(&sentence.text), Some(sentence.id.as_str()));

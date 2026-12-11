@@ -5,6 +5,7 @@
 //! machine, downloads a model, runs the speech software or uses a sound card.
 
 mod cloud;
+pub mod servers;
 
 use std::any::Any;
 use std::collections::VecDeque;
@@ -105,6 +106,7 @@ pub struct FakeSystem {
     /// Blocking sleep fails, as on a computer without a login manager.
     pub no_sleep_lock: AtomicBool,
     notifications: Mutex<Vec<String>>,
+    opened: Mutex<Vec<std::path::PathBuf>>,
 }
 
 impl Default for FakeSystem {
@@ -121,6 +123,7 @@ impl FakeSystem {
             awake: Arc::default(),
             no_sleep_lock: AtomicBool::new(false),
             notifications: Mutex::default(),
+            opened: Mutex::default(),
         }
     }
     pub fn advance(&self, seconds: u64) {
@@ -128,6 +131,9 @@ impl FakeSystem {
     }
     pub fn awake(&self) -> usize {
         self.awake.load(Ordering::SeqCst)
+    }
+    pub fn opened(&self) -> Vec<std::path::PathBuf> {
+        locked(&self.opened).clone()
     }
     pub fn notifications(&self) -> Vec<String> {
         locked(&self.notifications).clone()
@@ -155,6 +161,10 @@ impl System for FakeSystem {
     }
     fn notify(&self, title: &str, _body: &str) {
         locked(&self.notifications).push(title.to_string());
+    }
+    fn open_path(&self, path: &Path) -> std::result::Result<(), String> {
+        locked(&self.opened).push(path.to_path_buf());
+        Ok(())
     }
     fn now(&self) -> u64 {
         self.clock.load(Ordering::SeqCst)
@@ -462,7 +472,11 @@ pub struct Fakes {
 struct SharedCloud(Arc<FakeCloud>);
 
 impl CloudProvider for SharedCloud {
-    fn connect(&self, key: Secret) -> Result<Box<dyn CloudApi>> {
+    fn connect(
+        &self,
+        _kind: crate::providers::ProviderKind,
+        key: Secret,
+    ) -> Result<Box<dyn CloudApi>> {
         self.0.remember_key(key.expose());
         Ok(Box::new(self.0.clone()))
     }
@@ -479,6 +493,11 @@ pub fn fake_parts(data: &DataDir, launcher: &Path) -> (Parts, Fakes) {
     let parts = Parts {
         system: fakes.system.clone(),
         keyring: Box::new(FakeKeyring::working()),
+        provider_keyrings: crate::providers::ProviderKind::ALL
+            .into_iter()
+            .filter(|k| *k != crate::providers::ProviderKind::Vast)
+            .map(|k| (k, Box::new(FakeKeyring::working()) as Box<dyn Keyring>))
+            .collect(),
         capture: fakes.capture.clone(),
         engines: fakes.engines.clone(),
         shells: fakes.shells.clone(),

@@ -14,6 +14,7 @@ use crate::engine::VoiceSpec;
 use crate::episode::EpisodeChange;
 use crate::generation::{LineState, Origin};
 use crate::jobs::State;
+use crate::providers::ProviderKind;
 use crate::recording::Subject;
 use crate::rental::Record;
 use crate::testkit::{FakeEngines, Fakes, RemoteBehaviour, fake_parts, ready_set, recorded_set};
@@ -279,7 +280,7 @@ fn nothing_is_rented_before_the_owner_confirms_a_price() {
     assert!(credit.reminder.contains("auto top-up off"));
 
     let offers = app.training_offers(set.id, &italian(false)).unwrap();
-    assert_eq!(offers.selected, Some(10));
+    assert_eq!(offers.selected.map(|o| o.id), Some(10));
     assert_eq!(offers.offers.len(), 2);
     assert!(offers.offers[0].estimated_total < offers.offers[1].estimated_total);
     // Every detail level says what it takes, more detail costing more.
@@ -310,11 +311,14 @@ fn nothing_is_rented_before_the_owner_confirms_a_price() {
     assert!(gone.contains("gone"), "{gone}");
 
     // The first time, the upload notice must be accepted.
-    let error = app.start_training(quote.id, false).unwrap_err().to_string();
+    let error = app
+        .start_training(quote.id, false, false)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("copied"), "{error}");
     assert_eq!(fakes.cloud.created(), 0);
-    assert!(app.start_training(Uuid::new_v4(), true).is_err());
-    assert!(app.cloud_encode(quote.id, true).is_err());
+    assert!(app.start_training(Uuid::new_v4(), true, false).is_err());
+    assert!(app.cloud_encode(quote.id, true, false).is_err());
     assert_eq!(fakes.cloud.created(), 0);
 
     fakes.cloud.set_offers(vec![]);
@@ -347,7 +351,7 @@ fn a_trial_training_ends_with_a_voice_chosen_by_ear() {
     let anna = described(&app, "Anna");
     let set = ready_set(&app.data);
     let trial = app.training_quote(set.id, &italian(true)).unwrap();
-    done(&app, app.start_training(trial.id, true).unwrap());
+    done(&app, app.start_training(trial.id, true, false).unwrap());
     assert!(!app.recordings().unwrap()[0].has_candidates);
     fakes.shells.set(RemoteBehaviour {
         checkpoints: 2,
@@ -357,7 +361,7 @@ fn a_trial_training_ends_with_a_voice_chosen_by_ear() {
     let quote = app.training_quote(set.id, &italian(false)).unwrap();
     assert!(!quote.notices.iter().any(|n| n.contains("short trial")));
     // The upload notice was accepted before the first rental.
-    let job = done(&app, app.start_training(quote.id, false).unwrap());
+    let job = done(&app, app.start_training(quote.id, false, false).unwrap());
     // The popup has the log and the cost.
     assert!(job.cost_usd.is_some());
     assert!(
@@ -461,7 +465,7 @@ fn a_half_done_episode_can_be_finished_in_the_cloud() {
 
     // The offers come with the time and the total, the cheapest one preselected.
     let offers = app.render_offers(id, &RentalInput::default()).unwrap();
-    assert_eq!(offers.selected, Some(10));
+    assert_eq!(offers.selected.map(|o| o.id), Some(10));
     assert!(offers.estimated_hours > 0.0 && offers.offers[0].estimated_total > 0.0);
     assert_eq!(fakes.cloud.created(), 0);
     let choice = RentalInput {
@@ -484,7 +488,7 @@ fn a_half_done_episode_can_be_finished_in_the_cloud() {
             .iter()
             .any(|n| n == crate::cloud_render::MIXED_WARNING)
     );
-    done(&app, app.cloud_encode(quote.id, true).unwrap());
+    done(&app, app.cloud_encode(quote.id, true, false).unwrap());
     let manifest = app.lines(id).unwrap().unwrap();
     assert_eq!(manifest.pending(), 0);
     assert_eq!(manifest.done_by(Origin::Local), 1);
@@ -522,8 +526,12 @@ fn forgotten_machines_are_listed_as_idle_and_destroyed_only_when_asked() {
     assert_eq!(list[0].state, InstanceState::Idle);
     assert!(!list[0].can_reconnect);
     assert_eq!(fakes.cloud.running().len(), 2);
-    assert!(app.destroy_instance(other).is_err());
-    app.destroy_instance(ours).unwrap();
+    assert!(
+        app.destroy_instance(crate::providers::ProviderKind::Vast, other)
+            .is_err()
+    );
+    app.destroy_instance(crate::providers::ProviderKind::Vast, ours)
+        .unwrap();
     assert!(app.instances().unwrap().is_empty());
     assert_eq!(fakes.cloud.running().len(), 1);
 }
@@ -604,7 +612,7 @@ fn close_during_training(instance_survives: bool) -> (Reopened, Uuid) {
             let set = ready_set(&app.data);
             voice = Some(set.id);
             let quote = app.training_quote(set.id, &italian(false)).unwrap();
-            app.start_training(quote.id, true).unwrap()
+            app.start_training(quote.id, true, false).unwrap()
         },
         |_| {},
         instance_survives,
@@ -631,7 +639,11 @@ fn a_training_running_when_the_app_was_closed_is_followed_and_downloaded() {
     let working = r.app.instances().unwrap().remove(0);
     assert_eq!(working.state, InstanceState::Working);
     assert_eq!(working.job, Some(r.job));
-    assert!(r.app.destroy_instance(working.id).is_err());
+    assert!(
+        r.app
+            .destroy_instance(crate::providers::ProviderKind::Vast, working.id)
+            .is_err()
+    );
 
     // A quarter of an hour without news: it is wasting money.
     r.fakes.system.advance(16 * 60);
@@ -757,7 +769,7 @@ fn rented_machine_gets_only_instance_key() {
     let notices = quote.notices.join(" ");
     assert!(notices.contains("training your voice model"), "{notices}");
     assert!(notices.contains("until this computer has downloaded it"));
-    done(&app, app.start_training(quote.id, true).unwrap());
+    done(&app, app.start_training(quote.id, true, false).unwrap());
     let onstart = fakes.cloud.last_onstart();
     assert!(!onstart.contains("good-key"));
     // The only credential there is the one Vast.ai gives the instance itself.
@@ -790,7 +802,9 @@ fn an_unfinished_upload_is_left_for_the_owner_to_destroy() {
     assert_eq!(Record::load(&folder).unwrap().instance, Some(1));
     assert!(r.app.jobs.get(r.job).unwrap().message.contains("upload"));
     assert_eq!(r.fakes.cloud.running().len(), 1);
-    r.app.destroy_instance(1).unwrap();
+    r.app
+        .destroy_instance(crate::providers::ProviderKind::Vast, 1)
+        .unwrap();
     assert!(r.fakes.cloud.running().is_empty());
     assert!(Record::load(&folder).is_err());
     assert!(r.app.jobs.get(r.job).unwrap().message.contains("destroyed"));
@@ -804,7 +818,7 @@ fn an_encoding_running_when_the_app_was_closed_is_finished() {
         |app| {
             let id = episode.get().unwrap();
             let quote = app.cloud_quote(id, &RentalInput::default()).unwrap();
-            app.cloud_encode(quote.id, true).unwrap()
+            app.cloud_encode(quote.id, true, false).unwrap()
         },
         |app| {
             let anna = described(app, "Anna");
@@ -852,7 +866,7 @@ fn a_failed_download_of_a_training_can_be_retried() {
     let set = ready_set(&app.data);
     fakes.shells.set(failing_download());
     let quote = app.training_quote(set.id, &italian(false)).unwrap();
-    let job = app.start_training(quote.id, true).unwrap();
+    let job = app.start_training(quote.id, true, false).unwrap();
     let id = job.id;
     kept_after_failed_download(&app, &fakes, job);
 
@@ -876,7 +890,7 @@ fn a_failed_download_of_an_encoding_can_be_retried_or_given_up() {
         let id = episode_with(&app, text);
         fakes.shells.set(failing_download());
         let quote = app.cloud_quote(id, &RentalInput::default()).unwrap();
-        (id, app.cloud_encode(quote.id, true).unwrap())
+        (id, app.cloud_encode(quote.id, true, false).unwrap())
     };
 
     let (episode, job) = start("Anna: Hello from far away.");
@@ -892,7 +906,8 @@ fn a_failed_download_of_an_encoding_can_be_retried_or_given_up() {
     let (_, job) = start("Anna: Another one.");
     let job_id = job.id;
     let listed = kept_after_failed_download(&app, &fakes, job);
-    app.destroy_instance(listed.id).unwrap();
+    app.destroy_instance(crate::providers::ProviderKind::Vast, listed.id)
+        .unwrap();
     assert!(fakes.cloud.running().is_empty());
     assert!(app.jobs.get(job_id).unwrap().message.contains("destroyed"));
 }
@@ -930,4 +945,89 @@ fn an_imported_file_is_processed_in_the_background_and_can_be_resumed() {
     });
     let set = full.create_recording("Andrea", true, None).unwrap();
     assert!(full.begin_import(set.id, Language::It).is_err());
+}
+
+fn gpuai_offer(id: u64, price: f64) -> crate::vast::Offer {
+    crate::vast::Offer {
+        provider: ProviderKind::GpuAi,
+        ..crate::testkit::offer(id, price)
+    }
+}
+
+// covers: REQ-108, REQ-112, REQ-011
+#[test]
+fn a_provider_is_used_only_with_its_key_and_a_risky_one_needs_the_owners_confirmation() {
+    let (_tmp, app, fakes) = setup();
+    let set = ready_set(&app.data);
+    // No key at all: nothing is asked of any provider.
+    assert!(app.keyed_providers().is_empty());
+    assert!(app.training_offers(set.id, &italian(false)).is_err());
+    assert_eq!(fakes.cloud.created(), 0);
+
+    // A key for GPU.ai only: its offers are listed, Vast.ai is not asked.
+    app.set_provider_key(ProviderKind::GpuAi, "good-key")
+        .unwrap();
+    assert_eq!(app.keyed_providers(), vec![ProviderKind::GpuAi]);
+    fakes.cloud.set_offers(vec![gpuai_offer(10, 0.4)]);
+    let offers = app.training_offers(set.id, &italian(false)).unwrap();
+    let chosen = offers.selected.unwrap();
+    assert_eq!((chosen.provider, chosen.id), (ProviderKind::GpuAi, 10));
+
+    let quote = app.training_quote(set.id, &italian(false)).unwrap();
+    assert!(quote.needs_risk_confirmation && quote.deadline_hours.is_some());
+    // Upload notice accepted, risk not: nothing is rented and the quote is still good.
+    let error = app
+        .start_training(quote.id, true, false)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("confirmation of the risk"), "{error}");
+    assert_eq!(fakes.cloud.created(), 0);
+    let job = done(&app, app.start_training(quote.id, true, true).unwrap());
+    assert!(job.state == State::Done);
+    assert_eq!(fakes.cloud.created(), 1);
+    // Each rental asks again.
+    let again = app.training_quote(set.id, &italian(false)).unwrap();
+    assert!(app.start_training(again.id, true, false).is_err());
+
+    // The key can be removed again.
+    app.delete_provider_key(ProviderKind::GpuAi).unwrap();
+    assert!(app.keyed_providers().is_empty());
+}
+
+// covers: REQ-108
+#[test]
+fn offers_of_every_keyed_provider_are_listed_and_the_cheapest_is_preselected() {
+    let (_tmp, app, fakes) = setup();
+    let set = ready_set(&app.data);
+    app.keys.set("good-key").unwrap();
+    app.set_provider_key(ProviderKind::GpuAi, "good-key")
+        .unwrap();
+    // The fake answers the same list for each provider: both are asked.
+    fakes
+        .cloud
+        .set_offers(vec![crate::testkit::offer(10, 0.5), gpuai_offer(11, 0.3)]);
+    let offers = app.training_offers(set.id, &italian(false)).unwrap();
+    assert!(offers.offers.len() >= 2);
+    let prices: Vec<f64> = offers.offers.iter().map(|o| o.estimated_total).collect();
+    assert!(prices.windows(2).all(|w| w[0] <= w[1]));
+    assert!(offers.selected.is_some());
+    // Vast.ai keeps the 0.3.0 behaviour: no extra confirmation.
+    let mut vast_only = italian(true);
+    vast_only.rental.provider = Some(ProviderKind::Vast);
+    vast_only.rental.offer_id = Some(10);
+    let quote = app.training_quote(set.id, &vast_only).unwrap();
+    assert!(!quote.needs_risk_confirmation);
+}
+
+// covers: REQ-113
+#[test]
+fn catch_up_asks_each_provider_with_a_key_and_forgets_what_a_gone_machine_left() {
+    let (_tmp, app, _fakes) = setup();
+    app.set_provider_key(ProviderKind::GpuAi, "good-key")
+        .unwrap();
+    app.set_provider_key(ProviderKind::RunPod, "good-key")
+        .unwrap();
+    assert!(app.catch_up().unwrap().is_empty());
+    assert!(app.instances().unwrap().is_empty());
+    assert!(app.costs().unwrap().rentals.is_empty());
 }

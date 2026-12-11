@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
+use crate::providers::ProviderKind;
 use crate::secrets::Secret;
 
 pub const BASE_URL: &str = "https://console.vast.ai";
@@ -28,6 +29,8 @@ const MB_PER_GB: f64 = 1024.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Offer {
+    /// Which provider offers it. The id is only meaningful for that provider.
+    pub provider: ProviderKind,
     pub id: u64,
     pub gpu_name: String,
     pub gpu_ram_gb: f64,
@@ -79,6 +82,12 @@ pub struct CreateSpec {
     pub disk_gb: u32,
     pub onstart: String,
     pub label: String,
+    /// The one-off public key that gives access to the machine.
+    pub public_key: String,
+    /// The run-time limit, and how long a finished machine waits for the download, in
+    /// seconds. Providers with their own deadline are given these.
+    pub max_seconds: u64,
+    pub wait_seconds: u64,
 }
 
 /// What the app asks of the cloud provider.
@@ -94,6 +103,16 @@ pub trait CloudApi: Send + Sync {
     fn charges(&self, since: u64) -> Result<Vec<Charge>>;
     /// Prepaid credit in US dollars.
     fn credit(&self) -> Result<f64>;
+    /// The private key file the owner registered once with the provider, for providers
+    /// that do not accept a key made for one rental.
+    fn standing_key(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// Removes what the provider keeps on the account for the rental of this label
+    /// (GPU.ai: the one-off public key). Nothing to do for most providers.
+    fn forget(&self, _label: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub struct VastClient {
@@ -204,6 +223,7 @@ impl VastClient {
 fn parse_offer(value: &Value) -> Option<Offer> {
     let number = |name: &str| value[name].as_f64().filter(|n| n.is_finite() && *n >= 0.0);
     Some(Offer {
+        provider: ProviderKind::Vast,
         id: value["id"].as_u64()?,
         gpu_name: value["gpu_name"].as_str().unwrap_or("GPU").to_string(),
         gpu_ram_gb: number("gpu_ram")? / MB_PER_GB,

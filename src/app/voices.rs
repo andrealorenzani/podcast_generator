@@ -39,6 +39,13 @@ pub struct SentenceView {
     pub take: Option<Take>,
 }
 
+/// Where the script of a voice is, and what could not be read in it.
+#[derive(Debug, Serialize)]
+pub struct ScriptView {
+    pub path: PathBuf,
+    pub errors: Vec<String>,
+}
+
 impl App {
     pub fn recordings(&self) -> Result<Vec<RecordingView>> {
         recording::list_sets(&self.data)?
@@ -57,6 +64,49 @@ impl App {
     pub fn begin_import(&self, set: Uuid, language: Language) -> Result<Upload> {
         self.require_disk()?;
         Upload::begin(&self.data, set, language)
+    }
+
+    /// Copies an audio file the owner chose into the data folder (a piece at a time,
+    /// under a new identifier, after the check of its first bytes) and starts processing
+    /// it. At most 512 MB.
+    pub fn import_file(
+        self: &Arc<Self>,
+        set: Uuid,
+        language: Language,
+        path: &Path,
+    ) -> Result<Job> {
+        self.import_file_limited(set, language, path, imports::MAX_UPLOAD_BYTES)
+    }
+
+    pub(crate) fn import_file_limited(
+        self: &Arc<Self>,
+        set: Uuid,
+        language: Language,
+        path: &Path,
+        limit: u64,
+    ) -> Result<Job> {
+        use std::io::Read;
+        let meta = std::fs::metadata(path)
+            .map_err(|_| crate::error::invalid("this file cannot be read"))?;
+        if !meta.is_file() {
+            return Err(crate::error::invalid("choose a file, not a folder"));
+        }
+        let mut upload = self.begin_import(set, language)?.with_limit(limit);
+        let mut file = std::fs::File::open(path)?;
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let n = file.read(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            upload.write(&chunk[..n])?;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("recording");
+        let item = upload.finish(name)?;
+        self.process_import(item.id)
     }
 
     /// Decodes, cuts and matches an uploaded file, in the background.
@@ -123,7 +173,7 @@ impl App {
     pub fn sentences(&self, set: Uuid, language: Language) -> Result<Vec<SentenceView>> {
         recording::load_set(&self.data, set)?;
         let takes = recording::latest_takes(&self.data, set, language)?;
-        Ok(recording::scripts::sentences(language)
+        Ok(recording::script_doc::sentences(&self.data, set, language)
             .into_iter()
             .map(|s| SentenceView {
                 take: takes.iter().find(|t| t.sentence == s.id).cloned(),
@@ -132,6 +182,34 @@ impl App {
                 style: s.style,
             })
             .collect())
+    }
+
+    /// The script of a voice as a markdown file; a voice made before the file existed
+    /// gets it now. Returns the path and what could not be read in it.
+    pub fn voice_script(&self, set: Uuid) -> Result<ScriptView> {
+        let voice = recording::load_set(&self.data, set)?;
+        let path = recording::script_doc::path(&self.data, set);
+        if !path.exists() {
+            recording::script_doc::write(&self.data, set, &voice.name, false)?;
+        }
+        Ok(ScriptView {
+            errors: recording::script_doc::load(&self.data, set).errors,
+            path,
+        })
+    }
+
+    /// Writes the script again, after the owner agreed to lose the changes in the file.
+    pub fn reset_script(&self, set: Uuid) -> Result<ScriptView> {
+        let voice = recording::load_set(&self.data, set)?;
+        recording::script_doc::write(&self.data, set, &voice.name, true)?;
+        self.voice_script(set)
+    }
+
+    /// Opens the script in the owner's markdown application.
+    pub fn open_script(&self, set: Uuid) -> Result<PathBuf> {
+        let view = self.voice_script(set)?;
+        self.open_file(&view.path)?;
+        Ok(view.path)
     }
 
     pub fn start_recording(&self, device: &str, channel: u16, subject: Subject) -> Result<()> {

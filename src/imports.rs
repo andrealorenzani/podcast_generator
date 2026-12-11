@@ -146,6 +146,12 @@ impl Upload {
         })
     }
 
+    /// A lower limit than the usual one (tests).
+    pub(crate) fn with_limit(mut self, limit: u64) -> Self {
+        self.limit = limit.min(MAX_UPLOAD_BYTES);
+        self
+    }
+
     pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
         self.written += bytes.len() as u64;
         if self.written > self.limit {
@@ -233,10 +239,17 @@ struct Script {
 }
 
 impl Script {
-    fn new(language: Language) -> Script {
+    fn new(data: &DataDir, set: Uuid, language: Language) -> Script {
+        Script::of(
+            language,
+            crate::recording::script_doc::sentences(data, set, language),
+        )
+    }
+
+    fn of(language: Language, sentences: Vec<scripts::Sentence>) -> Script {
         Script {
             language,
-            sentences: scripts::sentences(language)
+            sentences: sentences
                 .into_iter()
                 .map(|s| {
                     let text = comparable(&s.text, language);
@@ -412,7 +425,7 @@ impl Import<'_> {
         };
         monitor.progress(0.2, "loading the speech recogniser");
         let mut recogniser = self.engines.transcriber()?;
-        let script = Script::new(self.language);
+        let script = Script::new(self.data, self.set, self.language);
         for (number, (start, end)) in pieces.iter().enumerate() {
             monitor.check_cancelled()?;
             monitor.progress(
@@ -555,7 +568,7 @@ pub fn missing_list(data: &DataDir, set: Uuid) -> Result<String> {
             progress.minutes + 0.0,
             progress.target_minutes
         ));
-        let sentences = scripts::sentences(progress.language);
+        let sentences = crate::recording::script_doc::sentences(data, set, progress.language);
         let mut complete = true;
         for style in &progress.styles {
             let lacking = style.target_minutes - style.minutes;

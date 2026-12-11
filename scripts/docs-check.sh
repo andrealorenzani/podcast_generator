@@ -2,7 +2,7 @@
 # Mechanical consistency check of the human docs. Cheap for agents: it prints one line per problem
 # instead of having an agent read every page. Checks:
 #  1. relative links in README.md and docs/*.md point to existing files (anchors ignored)
-#  2. every docs/<area>-<topic>.md sub-document is linked from its index docs/<area>.md
+#  2. every docs/<area>-<topic>.md sub-document (not git-ignored) is linked from its index docs/<area>.md
 #  3. no AI, agent, Claude or workflow references in README.md and docs/{business,architecture,code,roadmap}*.md
 #  4. every "## " header of docs/changelog.md is "## <version> — <YYYY-MM-DD HH:MM +zone>"; the newest one is the current version
 #  5. README "Latest changes" lists at most 3 versions; the poem has 10 verses, verses 1-9 end with a backslash
@@ -27,6 +27,7 @@ check_index() {
   local sub base area index
   for sub in docs/*-*.md; do
     [ -e "$sub" ] || continue
+    ! git check-ignore -q "$sub" || continue   # git-ignored files are local only
     base=$(basename "$sub")
     area=${base%%-*}
     index="docs/$area.md"

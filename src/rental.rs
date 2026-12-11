@@ -31,6 +31,7 @@ pub use record::{Record, Task};
 use crate::cost::{Entry, Ledger, Quote};
 use crate::error::{Error, Result, failed, invalid};
 use crate::jobs::Monitor;
+use crate::providers::{Deadline, ProviderKind};
 use crate::ssh::{RemoteShell, ShellProvider, Target, validate_host};
 use crate::system::System;
 use crate::vast::{CloudApi, CreateSpec, Instance};
@@ -69,6 +70,19 @@ const READY_FILE: &str = "/workspace/job/ready";
 /// ended, or `max_seconds` after the start if the job has not ended by then.
 fn timer_script(max_seconds: u64, wait_seconds: u64, ready: &str) -> String {
     format!(
+        r#"{}while true; do
+  python3 -c 'import os,urllib.request as u; u.urlopen(u.Request("https://console.vast.ai/api/v0/instances/"+os.environ["CONTAINER_ID"]+"/", method="DELETE", headers={{"Authorization": "Bearer "+os.environ["CONTAINER_API_KEY"]}}))'
+  sleep 60
+done
+"#,
+        wait_loop(max_seconds, wait_seconds, ready)
+    )
+}
+
+/// Waits until the job has ended and its wait for the download is over, or the time
+/// limit has passed: the same rule for every provider.
+fn wait_loop(max_seconds: u64, wait_seconds: u64, ready: &str) -> String {
+    format!(
         r#"limit=$(($(date +%s) + {max_seconds}))
 while true; do
   end=$limit
@@ -80,32 +94,63 @@ while true; do
   [ "$(date +%s)" -lt "$end" ] || break
   sleep 30
 done
-while true; do
-  python3 -c 'import os,urllib.request as u; u.urlopen(u.Request("https://console.vast.ai/api/v0/instances/"+os.environ["CONTAINER_ID"]+"/", method="DELETE", headers={{"Authorization": "Bearer "+os.environ["CONTAINER_API_KEY"]}}))'
-  sleep 60
-done
 "#
     )
 }
 
-/// Start script of the instance: installs the one-off public key and starts the timer
-/// that destroys the instance even if this laptop is asleep or offline.
-pub fn onstart(public_key: &str, max_seconds: u64, wait_seconds: u64) -> Result<String> {
+fn checked_key(public_key: &str) -> Result<()> {
     let safe = public_key.starts_with("ssh-")
         && public_key
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || " +/=@.-_".contains(c));
-    if !safe {
-        return Err(invalid("invalid public key"));
+    if safe {
+        Ok(())
+    } else {
+        Err(invalid("invalid public key"))
     }
-    Ok(format!(
-        "mkdir -p /root/.ssh && echo '{public_key}' >> /root/.ssh/authorized_keys\n\
+}
+
+/// Makes a machine of an ordinary container image reachable over SSH with the key.
+fn ssh_setup(public_key: &str) -> String {
+    format!(
+        "command -v sshd >/dev/null 2>&1 || (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server)\n\
+         mkdir -p /run/sshd /root/.ssh && echo '{public_key}' >> /root/.ssh/authorized_keys\n\
          chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys\n\
-         cat > /root/voice-podcast-timer.sh <<'TIMER'\n\
-         {}TIMER\n\
-         nohup sh /root/voice-podcast-timer.sh >/var/log/voice-podcast-timer.log 2>&1 &\n",
-        timer_script(max_seconds, wait_seconds, READY_FILE)
-    ))
+         /usr/sbin/sshd\n"
+    )
+}
+
+/// Start script of the instance: installs the one-off public key and starts what ends
+/// the machine even if this laptop is asleep or offline. What that is depends on the
+/// provider: Vast.ai's timer with the key of the instance; for RunPod, the end of this
+/// script (the program of the container ending removes the pod); GPU.ai ends the machine
+/// at its own deadline, so the script only waits; Packet.ai runs no script.
+pub fn onstart(
+    kind: ProviderKind,
+    public_key: &str,
+    max_seconds: u64,
+    wait_seconds: u64,
+) -> Result<String> {
+    checked_key(public_key)?;
+    Ok(match kind.capabilities().deadline {
+        Deadline::InstanceKey => format!(
+            "mkdir -p /root/.ssh && echo '{public_key}' >> /root/.ssh/authorized_keys\n\
+             chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys\n\
+             cat > /root/voice-podcast-timer.sh <<'TIMER'\n\
+             {}TIMER\n\
+             nohup sh /root/voice-podcast-timer.sh >/var/log/voice-podcast-timer.log 2>&1 &\n",
+            timer_script(max_seconds, wait_seconds, READY_FILE)
+        ),
+        Deadline::ScriptExit => format!(
+            "{}{}exit 0\n",
+            ssh_setup(public_key),
+            wait_loop(max_seconds, wait_seconds, READY_FILE)
+        ),
+        Deadline::Server { .. } => {
+            format!("{}while true; do sleep 3600; done\n", ssh_setup(public_key))
+        }
+        Deadline::Nothing => String::new(),
+    })
 }
 
 /// Destroys an instance and reads the list until it is no longer there.
@@ -126,7 +171,7 @@ pub fn destroy_and_confirm(api: &dyn CloudApi, id: u64, timing: Timing) -> Resul
     }
     Err(Error::Cloud(format!(
         "COULD NOT CONFIRM that instance {id} is destroyed ({last}). Destroy it from the list \
-         shown at start-up or on the Vast.ai website, or it keeps costing money."
+         shown at start-up or on the website of the provider, or it keeps costing money."
     )))
 }
 
@@ -374,8 +419,10 @@ impl Rental<'_> {
             uploaded: false,
             finished: false,
             task,
+            provider: quote.offer.provider,
         };
         let entry = Entry {
+            provider: quote.offer.provider,
             estimate: quote.estimated_cost,
             started: record.started,
             title,
@@ -385,15 +432,20 @@ impl Rental<'_> {
         monitor.set_amounts(quote.estimated_cost, None);
         let created = (|| {
             let (key, public) = self.shells.create_key(folder)?;
+            // A provider with a standing key of the owner is reached with that key.
+            let key = self.api.standing_key().unwrap_or(key);
+            let (max_seconds, wait_seconds) = (
+                (quote.max_hours * 3600.0) as u64,
+                (quote.waiting_hours * 3600.0) as u64,
+            );
             let spec = CreateSpec {
                 image: IMAGE.to_string(),
                 disk_gb: quote.disk_gb,
-                onstart: onstart(
-                    &public,
-                    (quote.max_hours * 3600.0) as u64,
-                    (quote.waiting_hours * 3600.0) as u64,
-                )?,
+                onstart: onstart(quote.offer.provider, &public, max_seconds, wait_seconds)?,
                 label: record.label(),
+                public_key: public,
+                max_seconds,
+                wait_seconds,
             };
             // Written first: if the answer is lost, the label leads back to this job.
             record.save(folder)?;
@@ -482,7 +534,10 @@ impl Rental<'_> {
         monitor.set_instance(Some(id));
         monitor.log(&format!("reconnecting to instance {id}"));
         let outlook = Outlook::default();
-        let key = folder.join("id_ed25519");
+        let key = self
+            .api
+            .standing_key()
+            .unwrap_or_else(|| folder.join("id_ed25519"));
         let outcome = self.work_on(record.clone(), key, folder, monitor, &outlook, work);
         let record = Record::load(folder).unwrap_or(record);
         match outcome {
@@ -600,12 +655,14 @@ impl Rental<'_> {
         monitor.set_amounts(record.estimate, billed);
         monitor.log(&match billed {
             Some(billed) => format!(
-                "cost: estimated {:.2} USD before renting, billed by Vast.ai {billed:.2} USD",
-                record.estimate
+                "cost: estimated {:.2} USD before renting, billed by {} {billed:.2} USD",
+                record.estimate,
+                record.provider.name()
             ),
-            None => {
-                format!("cost: about {cost:.2} USD (estimate; Vast.ai has not given the bill yet)")
-            }
+            None => format!(
+                "cost: about {cost:.2} USD (estimate; {} has not given the bill yet)",
+                record.provider.name()
+            ),
         });
         Ok(())
     }

@@ -17,27 +17,39 @@ use crate::engine::VoiceSpec;
 use crate::error::{Result, refused};
 use crate::generation::{LineState, Manifest, Origin, ResolvedVoice, plan};
 use crate::jobs::{Job, Kind, Monitor};
+use crate::providers::{ProviderKind, gpuai, packetai, runpod};
 use crate::rental::Rental;
 use crate::secrets::Secret;
 use crate::settings::ModelSize;
 use crate::training::{self, Detail, Done, Plan, TrainingInput, TrainingRun};
 use crate::vast::{BASE_URL, CloudApi, Offer, VastClient};
 
-/// Gives a connection to the cloud provider for a key.
+/// Gives a connection to a cloud provider for a key.
 pub trait CloudProvider: Send + Sync {
-    fn connect(&self, key: Secret) -> Result<Box<dyn CloudApi>>;
+    fn connect(&self, kind: ProviderKind, key: Secret) -> Result<Box<dyn CloudApi>>;
 }
 
-/// The real Vast.ai.
-pub struct VastProvider;
+/// The real providers.
+pub struct RealProviders;
 
-impl CloudProvider for VastProvider {
-    fn connect(&self, key: Secret) -> Result<Box<dyn CloudApi>> {
-        Ok(Box::new(VastClient::new(
-            BASE_URL,
-            key,
-            Duration::from_secs(2),
-        )?))
+impl CloudProvider for RealProviders {
+    fn connect(&self, kind: ProviderKind, key: Secret) -> Result<Box<dyn CloudApi>> {
+        let backoff = Duration::from_secs(2);
+        Ok(match kind {
+            ProviderKind::Vast => Box::new(VastClient::new(BASE_URL, key, backoff)?),
+            ProviderKind::GpuAi => {
+                Box::new(gpuai::GpuAiClient::new(gpuai::BASE_URL, key, backoff)?)
+            }
+            ProviderKind::PacketAi => Box::new(packetai::PacketAiClient::new(
+                packetai::BASE_URL,
+                key,
+                backoff,
+                packetai::default_key_file(),
+            )?),
+            ProviderKind::RunPod => {
+                Box::new(runpod::RunPodClient::new(runpod::BASE_URL, key, backoff)?)
+            }
+        })
     }
 }
 
@@ -51,7 +63,16 @@ const PREPAID_REMINDER: &str =
 const TRIAL_ADVICE: &str = "You have not run the short trial yet. It costs little and checks the \
 whole chain before the long training.";
 
-fn timer_notice(max_hours: f64, wait_hours: f64) -> String {
+fn timer_notice(kind: ProviderKind, max_hours: f64, wait_hours: f64) -> String {
+    if kind != ProviderKind::Vast {
+        return format!(
+            "The machine is destroyed as soon as this computer has downloaded and checked the results. \
+             If this computer is off, the app is closed or the download fails when the job ends, the machine \
+             waits up to {wait_hours} hours, billed; what ends it then is described in the warning \
+             below. A job not finished after {max_hours} hours is stopped by a limit on the machine, and \
+             this computer destroys the machine when it can."
+        );
+    }
     format!(
         "The machine is destroyed as soon as this computer has downloaded and checked the results. \
          If this computer is off, the app is closed or the download fails when the job ends, the \
@@ -92,10 +113,12 @@ pub struct Preset {
 /// The offers that fit the owner's choices.
 #[derive(Debug, Serialize)]
 pub struct Offers {
-    /// Cheapest first.
+    /// Cheapest first, of every provider with a key.
     pub offers: Vec<OfferView>,
     /// The one used unless the owner picks another.
-    pub selected: Option<u64>,
+    pub selected: Option<OfferRef>,
+    /// Providers that could not be asked, and why.
+    pub notes: Vec<String>,
     pub rental: RentalOptions,
     pub estimated_hours: f64,
     pub model_size: ModelSize,
@@ -104,6 +127,13 @@ pub struct Offers {
     pub presets: Vec<Preset>,
     /// `true` once a training has measured how long an epoch takes.
     pub speed_measured: bool,
+}
+
+/// An offer of a provider.
+#[derive(Debug, Clone, Serialize)]
+pub struct OfferRef {
+    pub provider: ProviderKind,
+    pub id: u64,
 }
 
 /// A job about to be priced.
@@ -119,7 +149,7 @@ fn pick(offers: &[Offer], rental: &RentalOptions) -> Result<Offer> {
     match rental.offer_id {
         Some(id) => offers
             .iter()
-            .find(|o| o.id == id)
+            .find(|o| o.id == id && rental.provider.is_none_or(|p| p == o.provider))
             .cloned()
             .ok_or_else(|| refused("that offer is gone: look at the offers again")),
         None => offers.first().cloned().ok_or_else(|| {
@@ -133,29 +163,81 @@ fn pick(offers: &[Offer], rental: &RentalOptions) -> Result<Offer> {
 }
 
 impl App {
-    pub(super) fn cloud_api(&self) -> Result<Box<dyn CloudApi>> {
+    pub(super) fn cloud_api_for(&self, kind: ProviderKind) -> Result<Box<dyn CloudApi>> {
         let key = self
-            .keys
-            .get()
-            .ok_or_else(|| refused("enter your Vast.ai API key in Settings first"))?;
-        self.cloud.connect(key)
+            .key_store(kind)
+            .and_then(|store| store.get())
+            .ok_or_else(|| {
+                refused(format!(
+                    "enter your {} API key in Settings first",
+                    kind.name()
+                ))
+            })?;
+        self.cloud.connect(kind, key)
     }
 
     pub fn credit(&self) -> Result<Credit> {
+        self.credit_of(ProviderKind::Vast)
+    }
+
+    pub fn credit_of(&self, kind: ProviderKind) -> Result<Credit> {
+        if kind != ProviderKind::Vast {
+            return Err(refused(format!(
+                "{} does not tell the credit that is left",
+                kind.name()
+            )));
+        }
         Ok(Credit {
-            usd: self.cloud_api()?.credit()?,
+            usd: self.cloud_api_for(kind)?.credit()?,
             reminder: PREPAID_REMINDER,
         })
     }
 
-    fn search(&self, rental: &RentalOptions) -> Result<Vec<Offer>> {
-        let mut offers = self.cloud_api()?.search_offers(&rental.filter())?;
+    /// The offers of every provider with a key (or of the provider picked), cheapest
+    /// first. A provider that does not answer is named in the notes; if none answers
+    /// the error is returned.
+    fn search(&self, rental: &RentalOptions) -> Result<(Vec<Offer>, Vec<String>)> {
+        let mut providers = self.keyed_providers();
+        if let Some(only) = rental.provider {
+            providers.retain(|p| *p == only);
+        }
+        if providers.is_empty() {
+            return Err(refused(
+                "enter the API key of a GPU provider in Settings first",
+            ));
+        }
+        let (mut offers, mut notes) = (Vec::new(), Vec::new());
+        let mut last = None;
+        let mut answered = 0;
+        for kind in providers {
+            match self
+                .cloud_api_for(kind)
+                .and_then(|api| api.search_offers(&rental.filter()))
+            {
+                Ok(found) => {
+                    answered += 1;
+                    offers.extend(found.into_iter().map(|o| Offer {
+                        provider: kind,
+                        ..o
+                    }));
+                }
+                Err(error) => {
+                    notes.push(format!("{}: {error}", kind.name()));
+                    last = Some(error);
+                }
+            }
+        }
+        if answered == 0
+            && let Some(error) = last
+        {
+            return Err(error);
+        }
         offers.sort_by(|a, b| a.price_per_hour.total_cmp(&b.price_per_hour));
-        Ok(offers)
+        Ok((offers, notes))
     }
 
     fn offer_list(&self, request: Request) -> Result<Offers> {
-        let found = self.search(&request.rental)?;
+        let (found, notes) = self.search(&request.rental)?;
         let hours = request.hours.min(request.rental.max_hours);
         let offers: Vec<OfferView> = found
             .into_iter()
@@ -171,8 +253,12 @@ impl App {
             })
             .collect();
         Ok(Offers {
-            selected: offers.first().map(|o| o.offer.id),
+            selected: offers.first().map(|o| OfferRef {
+                provider: o.offer.provider,
+                id: o.offer.id,
+            }),
             offers,
+            notes,
             rental: request.rental,
             estimated_hours: request.hours,
             model_size: request.model_size,
@@ -189,10 +275,14 @@ impl App {
         training: Option<Plan>,
         mut notices: Vec<String>,
     ) -> Result<Quote> {
-        let offer = pick(&self.search(&request.rental)?, &request.rental)?;
+        let offer = pick(&self.search(&request.rental)?.0, &request.rental)?;
         notices.push(UPLOAD_NOTICE.to_string());
         let rental = &request.rental;
-        notices.push(timer_notice(rental.max_hours, rental.wait_hours));
+        notices.push(timer_notice(
+            offer.provider,
+            rental.max_hours,
+            rental.wait_hours,
+        ));
         self.quotes.issue(
             QuoteRequest {
                 purpose,
@@ -210,8 +300,14 @@ impl App {
     }
 
     /// The owner's click: takes the quote, and records that he has read about uploads.
-    fn confirm(&self, quote: Uuid, accept_upload_notice: bool) -> Result<Quote> {
+    fn confirm(&self, quote: Uuid, accept_upload_notice: bool, accept_risk: bool) -> Result<Quote> {
         let config = self.config.get();
+        // Checked before the quote is used up, so that the owner can accept and try again.
+        if self.quotes.needs_risk_confirmation(quote) == Some(true) && !accept_risk {
+            return Err(refused(
+                "this provider needs your confirmation of the risk shown under the price: accept it for this rental",
+            ));
+        }
         if !config.upload_notice_accepted && !accept_upload_notice {
             return Err(refused(format!(
                 "confirm that you have read this first: {UPLOAD_NOTICE}"
@@ -320,12 +416,13 @@ impl App {
         self: &Arc<Self>,
         quote_id: Uuid,
         accept_upload_notice: bool,
+        accept_risk: bool,
     ) -> Result<Job> {
-        let quote = self.confirm(quote_id, accept_upload_notice)?;
+        let quote = self.confirm(quote_id, accept_upload_notice, accept_risk)?;
         let Purpose::Training { voice, trial } = quote.purpose else {
             return Err(refused("this price is not for a training"));
         };
-        let api = self.cloud_api()?;
+        let api = self.cloud_api_for(quote.offer.provider)?;
         let name = crate::recording::load_set(&self.data, voice)?.name;
         let title = if trial {
             format!("Trial training of {name}")
@@ -452,8 +549,9 @@ impl App {
         self: &Arc<Self>,
         quote_id: Uuid,
         accept_upload_notice: bool,
+        accept_risk: bool,
     ) -> Result<Job> {
-        let quote = self.confirm(quote_id, accept_upload_notice)?;
+        let quote = self.confirm(quote_id, accept_upload_notice, accept_risk)?;
         let Purpose::Render { episode } = quote.purpose else {
             return Err(refused("this price is not for an episode"));
         };
@@ -461,7 +559,7 @@ impl App {
         if self.jobs.is_active(episode) {
             return Err(refused("stop the job on this episode first"));
         }
-        let api = self.cloud_api()?;
+        let api = self.cloud_api_for(quote.offer.provider)?;
         let title = self.cloud_plan(episode)?.2;
         let app = self.clone();
         self.jobs.submit(

@@ -4,29 +4,26 @@
 //! Starting the program: options, single instance, wiring of the real parts.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use crate::app::{App, Parts, VastProvider};
+use crate::app::{App, Parts, RealProviders};
 use crate::engine::ProcessFactory;
 use crate::error::{Result, failed, invalid};
+use crate::providers::ProviderKind;
 use crate::python_env::{HttpDownloader, uv_release, worker_command};
 use crate::recording::device::SoundCard;
 use crate::rental::Timing;
-use crate::secrets::{SystemKeyring, inside_project};
+use crate::secrets::{Keyring, SystemKeyring, inside_project};
 use crate::ssh::OpenSsh;
 use crate::store::DataDir;
 use crate::system::RealSystem;
-use crate::web;
 
 pub const HELP: &str = "Voice Podcast: write a dialogue, get a podcast.
 
 Usage: podcast_generator [options]
   --data-dir <folder>   where recordings, voices and episodes are kept
-  --port <number>       port on 127.0.0.1 (default: any free port)
-  --no-browser          do not open the page in the browser
   --install-launcher    add the app to the applications menu, then exit
   --version             print the version
   --help                print this help
@@ -35,8 +32,6 @@ Usage: podcast_generator [options]
 #[derive(Debug, Default, PartialEq)]
 pub struct Options {
     pub data_dir: Option<PathBuf>,
-    pub port: u16,
-    pub no_browser: bool,
     pub install_launcher: bool,
 }
 
@@ -58,14 +53,8 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command> {
         match arg.as_str() {
             "--help" | "-h" => return Ok(Command::Help),
             "--version" | "-V" => return Ok(Command::Version),
-            "--no-browser" => options.no_browser = true,
             "--install-launcher" => options.install_launcher = true,
             "--data-dir" => options.data_dir = Some(value()?.into()),
-            "--port" => {
-                options.port = value()?
-                    .parse()
-                    .map_err(|_| invalid("--port needs a number from 0 to 65535"))?;
-            }
             other => return Err(invalid(format!("unknown option {other} (see --help)"))),
         }
     }
@@ -81,14 +70,19 @@ pub fn real_parts(data: &DataDir) -> Parts {
     };
     Parts {
         system: Arc::new(RealSystem),
-        keyring: Box::new(SystemKeyring),
+        keyring: Box::new(SystemKeyring::vast()),
+        provider_keyrings: ProviderKind::ALL
+            .into_iter()
+            .filter(|k| *k != ProviderKind::Vast)
+            .map(|k| (k, Box::new(SystemKeyring::of(k)) as Box<dyn Keyring>))
+            .collect(),
         capture: Arc::new(SoundCard),
         engines: Arc::new(ProcessFactory::new(
             worker_command(data),
             data.python().join("scratch"),
         )),
         shells: Arc::new(OpenSsh::default()),
-        cloud: Arc::new(VastProvider),
+        cloud: Arc::new(RealProviders),
         downloader: Arc::new(HttpDownloader),
         uv: uv_release(),
         timing: Timing::default(),
@@ -96,49 +90,28 @@ pub fn real_parts(data: &DataDir) -> Parts {
     }
 }
 
-/// Holds the lock that allows one running app per data folder. The file also keeps the
-/// address of the running app, so a second start just opens its page.
+/// Holds the lock that allows one running app per data folder.
 pub struct InstanceLock {
-    file: File,
+    _file: File,
 }
 
 pub enum Instance {
     First(InstanceLock),
-    /// Another copy is running at this address.
-    AlreadyRunning(String),
+    /// Another copy is running on this data folder.
+    AlreadyRunning,
 }
 
 pub fn single_instance(data: &DataDir) -> Result<Instance> {
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(data.lock_file())?;
     match file.try_lock() {
-        Ok(()) => Ok(Instance::First(InstanceLock { file })),
-        Err(std::fs::TryLockError::WouldBlock) => {
-            let mut url = String::new();
-            file.read_to_string(&mut url)?;
-            Ok(Instance::AlreadyRunning(url.trim().to_string()))
-        }
+        Ok(()) => Ok(Instance::First(InstanceLock { _file: file })),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(Instance::AlreadyRunning),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
-    }
-}
-
-impl InstanceLock {
-    pub fn publish(&mut self, url: &str) -> Result<()> {
-        self.file.set_len(0)?;
-        self.file.rewind()?;
-        self.file.write_all(url.as_bytes())?;
-        self.file.flush()?;
-        Ok(())
-    }
-}
-
-fn open_page(url: &str) {
-    if let Err(error) = open::that_detached(url) {
-        eprintln!("Open {url} in your browser ({error}).");
     }
 }
 
@@ -156,12 +129,11 @@ fn warn_before_expiry(app: Weak<App>) {
     });
 }
 
-/// Runs the app until Quit or Ctrl-C.
+/// Starts the app and runs `window` (the native window) until it is closed.
 pub fn run(
     options: &Options,
     parts: impl FnOnce(&DataDir) -> Parts,
-    open: impl Fn(&str),
-    stop: impl Future<Output = ()> + Send + 'static,
+    window: impl FnOnce(Arc<App>) -> Result<()>,
 ) -> Result<()> {
     let root = options
         .data_dir
@@ -183,36 +155,30 @@ pub fn run(
         println!("Added to the applications menu: {}", path.display());
         return Ok(());
     }
-    let mut lock = match single_instance(&data)? {
+    let _lock = match single_instance(&data)? {
         Instance::First(lock) => lock,
-        Instance::AlreadyRunning(url) => {
-            println!("Voice Podcast is already running at {url}");
-            if !options.no_browser && url.starts_with("http://127.0.0.1:") {
-                open(&url);
-            }
+        Instance::AlreadyRunning => {
+            println!("Voice Podcast is already running: look for its window.");
             return Ok(());
         }
     };
     let app = App::new(data, parts)?;
-    let runtime = tokio::runtime::Runtime::new()?;
-    runtime.block_on(async {
-        let bound = web::bind(app, options.port).await?;
-        let url = bound.url();
-        lock.publish(&url)?;
-        println!("Voice Podcast is running at {url}");
-        if !options.no_browser {
-            open(&url);
+    // The entry in the applications menu is kept up to date by the program itself.
+    if let Err(error) = std::env::current_exe()
+        .map_err(Into::into)
+        .and_then(|program| app.ensure_launcher(&program))
+    {
+        tracing::warn!("cannot write the applications menu entry: {error}");
+    }
+    warn_before_expiry(Arc::downgrade(&app));
+    // Jobs left on rented machines are taken up again, without delaying the window.
+    let background = app.clone();
+    std::thread::spawn(move || {
+        if let Err(error) = background.catch_up() {
+            tracing::warn!("cannot look for rented machines: {error}");
         }
-        warn_before_expiry(Arc::downgrade(&bound.server.app));
-        // Jobs left on rented machines are taken up again, without delaying the page.
-        let app = bound.server.app.clone();
-        std::thread::spawn(move || {
-            if let Err(error) = app.catch_up() {
-                tracing::warn!("cannot look for rented machines: {error}");
-            }
-        });
-        bound.serve(stop).await
-    })
+    });
+    window(app)
 }
 
 /// The whole program; returns the exit code.
@@ -227,9 +193,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> i32 {
             println!("podcast_generator {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        Command::Run(options) => run(&options, real_parts, open_page, async {
-            let _ = tokio::signal::ctrl_c().await;
-        }),
+        Command::Run(options) => run(&options, real_parts, crate::ui::run),
     });
     match result {
         Ok(()) => 0,
@@ -244,7 +208,6 @@ pub fn main(args: impl IntoIterator<Item = String>) -> i32 {
 mod tests {
     use super::*;
     use crate::testkit::fake_parts;
-    use std::sync::Mutex;
 
     fn args(list: &[&str]) -> Result<Command> {
         parse_args(list.iter().map(|s| s.to_string()))
@@ -253,27 +216,17 @@ mod tests {
     #[test]
     fn options_are_read() {
         assert_eq!(args(&[]).unwrap(), Command::Run(Options::default()));
-        let full = args(&[
-            "--data-dir",
-            "/x",
-            "--port",
-            "8080",
-            "--no-browser",
-            "--install-launcher",
-        ])
-        .unwrap();
+        let full = args(&["--data-dir", "/x", "--install-launcher"]).unwrap();
         assert_eq!(
             full,
             Command::Run(Options {
                 data_dir: Some("/x".into()),
-                port: 8080,
-                no_browser: true,
                 install_launcher: true,
             })
         );
         assert_eq!(args(&["-h"]).unwrap(), Command::Help);
         assert_eq!(args(&["--version"]).unwrap(), Command::Version);
-        for bad in [&["--port", "x"][..], &["--port"], &["--nope"]] {
+        for bad in [&["--data-dir"][..], &["--nope"]] {
             assert!(args(bad).is_err());
         }
         assert_eq!(main(["--help".to_string()]), 0);
@@ -283,46 +236,45 @@ mod tests {
 
     // covers: REQ-001
     #[test]
-    fn it_serves_on_loopback_opens_the_page_and_runs_only_once() {
+    fn no_listener_is_opened_and_the_app_runs_only_once() {
         let tmp = tempfile::tempdir().unwrap();
         let options = Options {
             data_dir: Some(tmp.path().join("data")),
             ..Default::default()
         };
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let (opened, url) = std::sync::mpsc::channel::<String>();
-        let first = std::thread::spawn({
-            let options = Options {
-                data_dir: options.data_dir.clone(),
-                ..Default::default()
-            };
-            let launcher = tmp.path().join("apps");
-            move || {
-                let opened = Mutex::new(opened);
-                run(
-                    &options,
-                    |data| fake_parts(data, &launcher).0,
-                    |url| opened.lock().unwrap().send(url.to_string()).unwrap(),
-                    async {
-                        let _ = stopped.await;
-                    },
-                )
-            }
-        });
-        let url = url.recv().unwrap();
-        assert!(url.starts_with("http://127.0.0.1:"), "{url}");
-        // A second start opens the same page and exits.
-        let second = Mutex::new(Vec::new());
+        let launcher = tmp.path().join("apps");
+        let mut seen = None;
         run(
             &options,
-            |data| fake_parts(data, tmp.path()).0,
-            |u| second.lock().unwrap().push(u.to_string()),
-            async {},
+            |data| fake_parts(data, &launcher).0,
+            |app| {
+                // While the window is open a second start finds the lock.
+                let second = single_instance(&app.data).unwrap();
+                seen = Some(matches!(second, Instance::AlreadyRunning));
+                Ok(())
+            },
         )
         .unwrap();
-        assert_eq!(*second.lock().unwrap(), vec![url]);
-        stop.send(()).unwrap();
-        first.join().unwrap().unwrap();
+        assert_eq!(seen, Some(true));
+        // After the window is closed the lock is free again.
+        let data = DataDir::open(tmp.path().join("data")).unwrap();
+        assert!(matches!(
+            single_instance(&data).unwrap(),
+            Instance::First(_)
+        ));
+        // A second start while the first runs exits quietly.
+        let _first = single_instance(&data).unwrap();
+        let mut ran = false;
+        run(
+            &options,
+            |d| fake_parts(d, &launcher).0,
+            |_| {
+                ran = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!ran);
     }
 
     // covers: REQ-093
@@ -334,13 +286,7 @@ mod tests {
             data_dir: Some(tmp.path().join("data")),
             ..Default::default()
         };
-        let error = run(
-            &options,
-            |data| fake_parts(data, tmp.path()).0,
-            |_| {},
-            async {},
-        )
-        .unwrap_err();
+        let error = run(&options, |data| fake_parts(data, tmp.path()).0, |_| Ok(())).unwrap_err();
         assert!(error.to_string().contains("--data-dir"), "{error}");
         assert!(!tmp.path().join("data").exists());
     }
@@ -353,15 +299,8 @@ mod tests {
         let options = Options {
             data_dir: Some(tmp.path().join("data")),
             install_launcher: true,
-            ..Default::default()
         };
-        run(
-            &options,
-            |data| fake_parts(data, &launcher).0,
-            |_| {},
-            async {},
-        )
-        .unwrap();
+        run(&options, |data| fake_parts(data, &launcher).0, |_| Ok(())).unwrap();
         let entry = std::fs::read_to_string(launcher.join("voice-podcast.desktop")).unwrap();
         assert!(entry.contains("Terminal=false") && entry.contains("Exec=\""));
     }

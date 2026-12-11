@@ -24,6 +24,13 @@ The owner records his own voice once, in Italian and English. A voice model is t
 - Imported clips pass the same checks, minimums and consent rule as the clips recorded in the app (REQ-099).
 - The recording step keeps showing what is still missing per style and language, and can export that list as a text file to read while recording outside the app (REQ-101).
 
+## Script as a markdown document (0.4.0)
+
+- When the owner creates a voice, the recording step shows all the script sentences as one markdown document, in Italian and English (REQ-117).
+- Each emotional style is a `#` heading that says what to read and in which tone, for example `# Cheerful: read with a smile, a little faster`. The sentences of the style are list items below it. The text before the colon is the style name used as training label; the rest is an instruction for the owner (REQ-117, REQ-119).
+- A button opens the same file in the owner's markdown application, so the owner can record outside the app and import the takes (REQ-118, REQ-099).
+- Question of the owner, answered: it is possible in one document. The sentences need not be divided into several files, because the app groups them by the `#` heading of their style. The emotion is learned from the style groups, as in 0.2.0 (D29). A tone set per sentence is not in 0.4.0; it would need a marker on each sentence and is later work.
+
 ## Training
 
 1. The app checks the clips locally and lists problems before anything is rented.
@@ -94,3 +101,6 @@ Catch-up (training and cloud rendering): the state of a training job or a cloud 
 - REQ-099 (implemented): Recordings made outside the app (MP3 or WAV, chosen from the filesystem) can be imported as training clips; they pass the same checks as the app's takes (REQ-026, REQ-088), and a voice that is not the owner's needs the written consent of REQ-038.
 - REQ-100 (implemented): Each imported file is matched to a script sentence by its transcript (speech recogniser, as REQ-028); a file that matches no sentence is listed for the owner to assign; a file longer than 15 seconds is cut into clips of 3-15 seconds at pauses, and a file that cannot be cut is listed.
 - REQ-101 (implemented): For each style and language the app shows the sentences still to record and the minutes still needed, counts imported clips toward the minimums (REQ-023, REQ-087), and exports that list as a text file on request.
+- REQ-117 (implemented): When a voice is created, the recording step shows all script sentences, Italian and English, as one markdown document saved in the voice's folder: a `#` heading per emotional style (`# <style name>: <what to read and in which tone>`) and the sentences of that style as list items.
+- REQ-118 (implemented): A button in the recording step opens that markdown document in the owner's markdown application, so that the owner can record outside the app and import the takes (REQ-099).
+- REQ-119 (implemented): The app reads the markdown document back. Each `#` heading must start with a known style name (REQ-086); each list item is a sentence of that style. Edits made outside the app are used by the recording step and by the training labels; a sentence under no known style is listed as an error.

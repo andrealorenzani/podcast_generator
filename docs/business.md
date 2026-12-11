@@ -26,14 +26,14 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 
 | Area | What it does | Document |
 |---|---|---|
-| Local app and settings | One local program with a web page on 127.0.0.1, desktop launcher, key storage, settings, dependency install, local speed check | this file, section Requirements |
-| Cost safety and cloud | Price and time limits, confirmation, destruction of rented machines, leftover check, cloud rendering, download and waiting time of results (0.3.0) | [business-cloud.md](business-cloud.md) |
-| Voices | Recording, recordings made outside the app (0.3.0), training on a rented GPU, listen and choose, saved voices, backup, consent | [business-voices.md](business-voices.md) |
+| Local app and settings | One local native Rust desktop program with its own window (0.4.0; replaces the web page of 0.1.0-0.3.0), key storage, settings, dependency install, local speed check | this file, section Requirements |
+| Cost safety and cloud | Price and time limits, confirmation, destruction of rented machines, leftover check, cloud rendering, download and waiting time of results (0.3.0); four GPU providers: Vast.ai, GPU.ai, Packet.ai, RunPod (0.4.0) | [business-cloud.md](business-cloud.md) |
+| Voices | Recording, recordings made outside the app (0.3.0), recording script as a markdown document (0.4.0), training on a rented GPU, listen and choose, saved voices, backup, consent | [business-voices.md](business-voices.md) |
 | Editor and episodes | Main window, three text formats, actors, overlaps and interruptions (0.3.0), rendering on the laptop, disclosure note | [business-editor.md](business-editor.md) |
 
 ## Requirements
 
-- REQ-001 (implemented): The app is one local program: it serves its web page on 127.0.0.1 only, a desktop launcher opens that page, and no terminal is needed to use it.
+- REQ-001 (implemented): The app is one local native Rust desktop program with its own window, opened from the desktop launcher or the application menu. It has no web page, no browser and no local web server, and no terminal is needed to use it. (0.4.0: replaces the web page of 0.1.0-0.3.0, owner's correction.)
 - REQ-002 (implemented): The Vast.ai API key is kept in the system keyring, or in a file readable only by the owner (mode 0600); it is never written to a log and never sent to a rented machine.
 - REQ-003 (implemented): The Settings popup holds the Vast.ai API key, the Vast.ai credit, the cost limits (REQ-011), the dependency install (REQ-004), the disk check (REQ-004), the local speed check (REQ-005), the model size (REQ-006) and the pronunciation list (REQ-071).
 - REQ-004 (implemented): The app installs the Python environment with pinned versions in one action, and before installing it checks that at least 35 GB of disk space is free (the planning estimate is 20-35 GB).
@@ -41,6 +41,8 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 - REQ-006 (implemented): The model size is selectable: Qwen3-TTS 1.7B Base (default) or 0.6B Base, both Apache-2.0.
 - REQ-007 (implemented): Local generation takes at most 5 hours per hour of audio on the owner's laptop; when a measured job is slower, the app says so and offers cloud rendering (REQ-080) without switching by itself.
 - REQ-008 (implemented): The app works only with Italian and English: scripts, text normalisation and pronunciation lists exist for these two languages.
+- REQ-107 (implemented): Every function the owner has in the app stays available in the native window: the settings, the main window, the popups, the recording, training, cloud and encoding screens, with the same texts, progress and warnings. Changing the user interface drops no function.
+- REQ-120 (implemented): The launcher. On Linux the app writes its own desktop entry (pointing at the running program) when it is missing or changed, so the program appears in the application menu. The release files include a macOS application bundle and a Windows build with a shortcut, both made by CI, unsigned and not tested by the owner. No installer is offered in 0.4.0 (a per-user installer is later work, see the roadmap).
 
 ## Key decisions
 
@@ -56,6 +58,7 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 - **Cost defaults (assumption):** maximum price 0.60 USD per hour, maximum run time 6 hours, spending limit 6 USD per job, reserved before each rental as price per hour times maximum run time plus waiting time; all editable in Settings.
 - **Version 0.2.0 (implemented, tested with a fake Vast.ai server only; owner's request):** an emotional recording script with takes written to disk; training and podcast cloud rendering on Vast.ai with every option selectable before the rental and the real cost read from Vast.ai; training questions before each rental; catch-up after the app is closed; idle machines flagged; the key kept off the project. The model size is chosen only at training; cloud rendering uses the voice's own size. Emotions are recorded as training material; per-line emotion control is not in 0.2.0 and a later version may add it. See REQ-085..095 in [business-voices.md](business-voices.md) and [business-cloud.md](business-cloud.md).
 - **Version 0.3.0 (implemented, tested with fakes only; owner's request):** (a) overlapping voices and interruptions in the three text formats (REQ-096..098); (b) training from recordings made outside the app, with the app telling what to record (REQ-099..101); (c) no long-living storage: training results and rendered episodes stay on the rented machine until the owner's laptop downloads and verifies them, then the machine is destroyed at once; each rental asks how long the machine may wait for the download (preset 3 hours), after which it destroys itself (REQ-102..106; REQ-011, 012, 013, 015, 039, 081, 090 and 092 change; a finished machine waits its full waiting time even past the maximum run time). Reason: the owner accepts that the machine keeps billing while it waits, rather than relying on a storage that Vast.ai may not offer.
+- **Version 0.4.0 (implemented, tested with fakes only; owner's request):** (a) the user interface is native Rust, not a web page (REQ-001, REQ-107); (b) GPU.ai, Packet.ai and RunPod join Vast.ai as providers, under the same cost-safety rules: selectable offers, costs shown before renting, destruction as soon as the result is downloaded, catch-up after a restart, keys kept secret (REQ-108..115); (c) a git-ignored comparison of the GPU providers (REQ-116); (d) the recording script shown as one markdown document, with a `#` heading per tone, openable in a markdown application (REQ-117..119). Answer to the owner's question on (d): possible in one document, no need to divide the sentences into several files; see [business-voices.md](business-voices.md).
 
 ## Out of scope
 
@@ -65,6 +68,10 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 - Legal checks (consent validity, platform disclosure rules).
 - Automatic switching between local and cloud rendering.
 - An explicit cut-point mark for interruptions (the cut is at the middle of the previous turn in 0.3.0).
+- A web page or browser interface in any form (0.4.0 replaces it with the native window).
+- A per-sentence tone mark in the script (0.4.0: one tone per style heading; a per-sentence tone is later work).
+- Live rentals on GPU.ai, Packet.ai and RunPod during development (owner's approval only).
+- An installer for any operating system in 0.4.0 (launcher only, REQ-120; a per-user installer is a later version).
 
 ## Delivery phases (from the plan)
 
@@ -89,6 +96,8 @@ Acceptance that tests cannot check: the voice sounds like the owner and natural 
 - Current (0.2.0): no per-line emotion control in the editor; the emotions shape the voice only through the training takes.
 - 0.3.0: results wait on the rented machine for the waiting time chosen per rental (preset 3 hours); a finished machine waits that full time even past the maximum run time; after that the machine destroys itself and unrecovered results are lost.
 - 0.3.0 accepted deviations (owner): overlap lowers the earlier voice only while both voices are heard (REQ-097); a long imported file is cut at its longest pauses (REQ-100); at start-up the app destroys without asking a machine whose results are already downloaded (REQ-014, REQ-092).
+- 0.4.0: the GPU providers GPU.ai, Packet.ai and RunPod are verified by fake-server tests only until the owner approves live checks; their documented behaviour (timer, destruction, cost reading) may differ from Vast.ai (REQ-112). Packet.ai has no destroy timer and no cost reading documented: a machine bills until the owner destroys it if the laptop is off. GPU.ai has one deadline per rental: an unfinished job bills to the end of its window (REQ-111). RunPod's exit termination and SSH path are unverified live. The owner is warned before each rental.
+- 0.4.0: the Linux launcher is the only launcher; macOS and Windows builds are made by CI, unsigned and not tested by the owner, with no installer (REQ-120).
 
 ## Sub-documents
 

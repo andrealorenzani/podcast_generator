@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::LABEL_PREFIX;
 use crate::error::Result;
+use crate::providers::ProviderKind;
 use crate::store::{DataDir, read_json, write_json};
 use crate::training::TrainingTask;
 
@@ -51,6 +52,9 @@ pub struct Record {
     /// The results are on this computer: the machine has nothing left to give.
     pub finished: bool,
     pub task: Task,
+    /// Where the machine is rented; Vast.ai in the records made before 0.4.0.
+    #[serde(default)]
+    pub provider: ProviderKind,
 }
 
 impl Record {

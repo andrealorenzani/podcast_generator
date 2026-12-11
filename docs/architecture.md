@@ -2,63 +2,75 @@
 
 This is the technical overview of the voice-cloned podcast app. The business side is in [business.md](business.md).
 
-Status: 0.1.0 and 0.2.0 are built (takes written to disk, emotion script, upload check, training questions with offers and estimates, catch-up after the app is closed, cost read from Vast.ai, selectable rental options, key kept off the project). 0.3.0 is built: overlaps and interruptions in the text, recordings made outside the app, Linux D-Bus dependency fix, and results kept on the rented machine until downloaded, within a download window asked per job (no storage account, see [download window](architecture-cloud-storage.md)). The module architecture of the built code is in `docs/code-architecture.md` (written by the principal engineer).
+Status: 0.1.0 to 0.3.0 are built (see the [changelog](changelog.md)). 0.4.0 is in development: a native window replaces the web page, and four GPU providers (Vast.ai, GPU.ai, Packet.ai, RunPod) are used under the same cost rules, each with the risk confirmation its deadline requires. The module architecture of the built code is in `docs/code-architecture.md` (written by the principal engineer).
 
 ## Overview
 
-- One local Rust program (`podcast_generator`, edition 2024). It serves the web page on `127.0.0.1` only, keeps all data on the laptop, runs jobs, talks to Vast.ai over HTTPS and runs `ssh`/`scp` for rented machines.
-- The page is plain HTML and JavaScript embedded in the binary. The text editor is CodeMirror 6 (MIT), bundled so that the app works offline.
+- One local Rust program (`podcast_generator`, edition 2024) with its own native window (egui/eframe, 0.4.0). It opens no network port, keeps all data on the laptop, runs jobs, talks to the GPU providers over HTTPS and runs `ssh`/`scp` for rented machines.
+- The dialogue editor is an egui text area that colours each actor's text; the file dialog is in-app; the recording is captured in Rust (`cpal`).
 - Machine learning runs in Python, in an environment the app installs with a pinned `uv` and a locked dependency set. Rust does not replace this part: it starts Python workers and reads their results.
-- Two Python sides: the **laptop worker** (voice cloning, reference-voice design, and from 0.3.0 the transcript match of imports, CPU) and the **rented GPU scripts** (fine-tuning, transcript check, cloud rendering).
-- Local rendering is the default. A rented GPU is used only after the owner's click, for one episode or one training run.
-- 0.2.0: every rental (training or cloud render) is preceded by a quote with its options and estimate; a rented machine left running is found at the next start (catch-up); the billed cost is read from Vast.ai when its billing endpoint is confirmed live.
-- 0.3.0: a marked turn overlaps or interrupts the previous one in all three text formats; recordings made outside the app (MP3 or WAV) are uploaded from the browser, decoded and matched to sentences on the laptop.
+- Two Python sides: the **laptop worker** (voice cloning, reference-voice design, transcript match of imports, CPU) and the **rented GPU scripts** (fine-tuning, transcript check, cloud rendering).
+- Local rendering is the default. A rented GPU is used only after the owner's click, for one episode or one training run, on a provider the owner chose.
+- Every rental is preceded by a quote with its options, estimate, worst case and download window; a rented machine left running is found at the next start (catch-up); the billed cost is read from the provider when its billing data is confirmed.
+- A marked turn overlaps or interrupts the previous one in all three text formats; recordings made outside the app are imported, decoded and matched to sentences on the laptop.
+- The script of a voice is also one markdown document (`script.md`) that the owner can record from in any markdown application and that the app reads back (0.4.0).
 
 ## Sub-documents
 
 - [architecture-components.md](architecture-components.md): components, data flow, interfaces, storage layout, job model, start-up.
+- [architecture-ui.md](architecture-ui.md): native window: toolkit choice, structure, threads, editor, script document, platform launchers (0.4.0).
+- [architecture-providers.md](architecture-providers.md): GPU providers: trait, deadlines, confirmations, access, status (0.4.0). The comparison itself is in the git-ignored `docs/provider-comparison.md`.
 - [architecture-security.md](architecture-security.md): threat model, controls, secrets, cost safety, privacy, supply chain.
 - [architecture-quality.md](architecture-quality.md): non-functional targets (speed, memory, reliability, portability), test strategy, MSRV.
 - [architecture-dependencies.md](architecture-dependencies.md): Rust crates and Python packages with licence, version and reason; rejected options.
 - [architecture-cloud-storage.md](architecture-cloud-storage.md): results on the rented machine and the download window (0.3.0): why no storage, the window, its cost.
 
-The module architecture of the code (after it is built): `docs/code-architecture.md` (written by the principal engineer).
+The module architecture of the code: `docs/code-architecture.md` (written by the principal engineer).
 
 ## Main technical decisions
 
 | Area | Decision | Reason |
 |---|---|---|
-| Host | Rust, axum on tokio, one binary | The plan; single program for the owner |
-| UI | Web page on loopback, no desktop toolkit | Rich text editor needed (CodeMirror) |
+| Host and UI (0.4.0) | Rust, one native window: egui 0.38 with eframe (`glow`), no web page, no port | Owner's correction: the UI must be native Rust (ADR-049, ADR-050) |
+| Editor (0.4.0) | egui multi-line text area with a layouter that colours each actor; parsing in `text` | Per-actor colours need per-span control; no webview (ADR-052) |
+| Import files (0.4.0) | In-app file dialog (`egui-file-dialog`, MIT); the file is copied under a UUID | Same on all systems; no GTK or portal stack (ADR-051) |
+| Script document (0.4.0) | `script.md` per voice, `#` heading per style, list items = sentences; read back with `pulldown-cmark` | One document to record from outside the app (ADR-053) |
+| Launchers (0.4.0) | Linux: the app writes a desktop entry; macOS: application bundle and Windows: shortcut, both built by CI and untested by the owner; installers later | REQ-001; owner's answer Q4 (ADR-066) |
+| GPU providers (0.4.0) | One trait `GpuProvider` with a capability table; Vast.ai moved behind it; RunPod, GPU.ai and Packet.ai added, each with its own deadline rule | Four different APIs; the deadline decides what is safe (ADR-055) |
+| GPU.ai deadline (0.4.0) | One server deadline = run-time limit + download window, rounded up to whole hours; warned in the quote | Owner's answer Q1 (ADR-063) |
+| Packet.ai (0.4.0) | No deadline, no cost reading: rental only with the owner's confirmation each time; the laptop destroys the machine | Owner's answer Q2 (ADR-064) |
+| RunPod (0.4.0) | Container exit ends the machine; offered, flagged as unverified live, confirmation until the live check | Owner's answer Q3 (ADR-056, ADR-065) |
+| Comparison (0.4.0) | Git-ignored `docs/provider-comparison.md`, sources and dates listed in it | Owner's request (REQ-116); ADR-058 |
 | TTS model | Qwen3-TTS 1.7B Base (default), 0.6B Base (option), Apache-2.0 | Plan's first choice; Italian and English supported |
 | Local engine | Official Python code on CPU | The C runtime (MIT) loads only LoRA expression packs, not fine-tuned voices (checked 2026-12-11) |
 | Python | `uv` pinned by version and SHA-256, locked dependencies with hashes | Reproducible installs, no system Python needed |
-| Recording | Rust capture (`cpal`), not the browser | Browser cannot guarantee echo cancellation, noise suppression and gain all off, nor pick the channel |
-| Rented GPU | Vast.ai REST API; instance destroyed when its work ends; a finished result stays on the machine until downloaded and checked, at most for the download window (preset 3 hours, asked per job) | Plan; destroy, not stop (stopped instances still bill disk); owner answer 2026-12-11 |
-| Rented access | One-off SSH public key in the start script; system `ssh`/`scp` | No SSH-key endpoint is documented on the API page |
+| Recording | Rust capture (`cpal`) | Echo cancellation, noise suppression and gain can be switched off; the channel can be chosen |
+| Rented GPU (0.1.0 to 0.3.0) | Vast.ai REST API; instance destroyed when its work ends; a finished result stays on the machine until downloaded and checked, at most for the download window (preset 3 hours, asked per job) | Plan; destroy, not stop (stopped instances still bill disk); owner answer 2026-12-11 |
+| Rented access | One-off SSH public key in the start script (Vast.ai, RunPod); GPU.ai: one-off key registered on the owner's account per rental; Packet.ai: the owner's standing key; system `ssh`/`scp` | The documented APIs; see [providers](architecture-providers.md#access-to-the-rented-machine) |
 | Storage | JSON files and WAV files in `~/.local/share/voice-podcast/`, atomic writes | No database needed; resume from per-sentence manifests |
-| Secrets | System keyring, else a `0600` file in the data folder; the data folder is refused inside a git project; a redacting type | REQ-002, REQ-093 |
-| Recording to disk (0.2.0) | Each take is a WAV file written while recorded; a crash repairs its header at the next start | A crash loses at most the take in progress (REQ-085) |
-| Rented-GPU access (0.2.0) | Vast.ai REST only; no `vastai` CLI | The key must not appear on a command line; the CLI needs Python on the laptop |
-| Downloads (0.2.0) | `ssh` with a byte offset (`tail -c`), resumed after a cut; SHA-256 per file | Checkpoints are gigabytes; no new dependency |
-| Training estimate (0.2.0) | Presets quick, standard, detailed, maximum set the epochs; the estimate is replaced by the measured trial | The owner sees time and cost before any click |
-| Cost figures (0.2.0) | Estimate from the offer, labelled "estimate"; "billed" only from Vast.ai charges | REQ-094: no invented figure |
-| Rust (0.2.0) | Latest stable toolchain at release; `rust-version` set to it; `cargo update` before release | Owner's request; ADR-034 |
-| Time (0.2.0) | Unix milliseconds from `std`; no date crate | One crate fewer |
+| Secrets | System keyring, else a `0600` file per provider in the data folder; the data folder is refused inside a git project; a redacting type | REQ-002, REQ-093, REQ-114 |
+| Recording to disk | Each take is a WAV file written while recorded; a crash repairs its header at the next start | A crash loses at most the take in progress (REQ-085) |
+| Downloads | `ssh` with a byte offset (`tail -c`), resumed after a cut; SHA-256 per file | Checkpoints are gigabytes; no new dependency |
+| Training estimate | Presets quick, standard, detailed, maximum set the epochs; the estimate is replaced by the measured trial | The owner sees time and cost before any click |
+| Cost figures | Estimate from the offer, labelled "estimate"; "billed" only from the provider's billing data | REQ-094: no invented figure |
+| Rust | Latest stable toolchain at release; `rust-version` set to it; `cargo update` before release | Owner's request; ADR-034 |
+| Time | Unix milliseconds from `std`; no date crate | One crate fewer |
 | Parsers | Own parser for plain text and the YAML layout, `quick-xml` for XML; no `serde_yaml` | `serde_yaml` is marked deprecated on crates.io |
-| Audio | `hound` (WAV), `rubato` (resampling), `ebur128` (loudness), `mp3lame-encoder` (MP3, LGPL-3.0) | Pure Rust where possible; no ffmpeg dependency |
+| Audio | `hound` (WAV), `rubato` (resampling), `ebur128` (loudness), `mp3lame-encoder` (MP3, LGPL-3.0), `symphonia` (MP3 decode, MPL-2.0) | Pure Rust where possible; no ffmpeg dependency |
 | Models licence | Only commercial-use licences shipped | Owner wants to earn money (REQ rules in business docs) |
-| Overlaps (0.3.0) | Turn marks `[overlap]` / `[interrupt]` (plain, YAML) and `overlap="yes"` / `interrupt="yes"` (XML); the overlap starts at the middle of the previous turn, the previous voice is lowered by 6 dB while both play; an interruption cuts it with a 20 ms fade; mixed at assembly only | Owner's request; business D42; clips are not re-rendered |
-| Recording imports (0.3.0) | Browser file picker and upload (streamed, 512 MiB per file); no native dialog | Works the same on all systems with no new GUI stack (ADR-042) |
-| MP3 import (0.3.0) | `symphonia` (MP3 only, pure Rust, MPL-2.0) decodes; `hound` reads WAV | No external program (ADR-043) |
-| Import matching (0.3.0) | Transcript on the laptop with `faster-whisper` `base` (CPU); match by normalised text | Recordings stay on the laptop; no rental for matching (ADR-044) |
-| Linux keyring and sleep (0.3.0) | `keyring-core` with the D-Bus store and `dbus` for the sleep inhibit on Linux; no `keepawake`: `caffeinate` on macOS and a PowerShell helper on Windows (ADR-048) | Removes the zbus 5 stack flagged by the audit (ADR-046) |
-| Results on the rented machine (0.3.0) | No storage; download and SHA-256 check, then destroy; the machine destroys itself when the download window ends | Owner's answer (2026-12-11); see [download window](architecture-cloud-storage.md) |
+| Overlaps | Turn marks `[overlap]` / `[interrupt]` (plain, YAML) and `overlap="yes"` / `interrupt="yes"` (XML); the overlap starts at the middle of the previous turn, the previous voice is lowered by 6 dB while both play; an interruption cuts it with a 20 ms fade; mixed at assembly only | Owner's request; business D42; clips are not re-rendered |
+| Import matching | Transcript on the laptop with `faster-whisper` `base` (CPU); match by normalised text | Recordings stay on the laptop; no rental for matching (ADR-044) |
+| Linux keyring and sleep | `keyring-core` with the D-Bus store and `dbus` for the sleep inhibit on Linux; no `keepawake`: `caffeinate` on macOS and a PowerShell helper on Windows (ADR-048) | Removes the zbus 5 stack flagged by the audit (ADR-046) |
+| Window toolkit dependencies (0.4.0) | `eframe` without `accesskit`; `cargo tree -i zbus` checked in the gate | `accesskit_unix` brings zbus 5 (ADR-046 policy, T66) |
+| Results on the rented machine | No storage; download and SHA-256 check, then destroy; the machine ends itself at its deadline (the window end, or the run-time limit plus window for GPU.ai) | Owner's answers (2026-12-11); see [download window](architecture-cloud-storage.md) |
 
-Full decision records (context, alternatives, reasons) are kept in the internal notes; the table above is the public summary.
+Full decision records (context, alternatives, reasons) are in the architect's notes; the table above is the public summary.
 
 ## Open points
 
+- 0.4.0 owner answers (2026-12-11): Q1 GPU.ai: one deadline = run-time limit + window, warned in the quote; Q2 Packet.ai: rental with the risk confirmation each time, no upper bound when the laptop is off; Q3 RunPod: offered, flagged, confirmation until the live check; Q4 launchers: Linux desktop entry, macOS application bundle and Windows shortcut built by CI, installers later.
+- 0.4.0 [verify live, owner-approved, not in tests]: RunPod container-exit termination and the `PUBLIC_KEY` path; GPU.ai deadline timing from `running`, billing start, SSH fields and cost currency, and the registration and removal of the account key; Packet.ai access details (`connection`), the standing key and any timer; Vast.ai billing endpoint and units; scoped keys.
+- 0.4.0 [verify]: bundled font licences (R-S25); the window's Linux packages in CI (R-S28); the macOS bundle and the Windows shortcut on their systems (R-S34); measured editor latency and window start on the owner's laptop.
 - The Vast.ai API page does not document SSH-key attachment, scoped keys or an instance timer endpoint. The design avoids the first; the timer uses the per-instance key documented on that page. All are to be confirmed against the live service by the owner, not by tests (no live rental in development).
 - Qwen3-TTS output and training sample rates are not stated in the official README: the code keeps the rate as one constant, to be confirmed in the upstream code.
 - The rented-GPU image must be pinned by digest; the digest is chosen during implementation.

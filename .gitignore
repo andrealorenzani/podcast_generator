@@ -2,3 +2,5 @@ target/
 github_page/after release.md
 vast.key
 *.key
+docs/provider-comparison.md
+ai-docs/architecture-providers.md

@@ -3,7 +3,7 @@
 
 //! The application: everything the page can ask for, on top of the modules.
 //!
-//! All methods are synchronous; the web layer calls them on blocking threads. Everything
+//! All methods are synchronous; the window calls the slow ones from worker threads. Everything
 //! that touches the outside world is injected through [`Parts`], so tests use fakes.
 
 mod cloud;
@@ -11,17 +11,17 @@ mod episodes;
 mod instances;
 mod voices;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use uuid::Uuid;
 
-pub use cloud::{CloudProvider, Offers, VastProvider};
+pub use cloud::{CloudProvider, Offers, RealProviders};
 pub use episodes::{EncodeOptions, EpisodeText};
 pub use instances::{Costs, InstanceState, RentedInstance};
-pub use voices::RecordingView;
+pub use voices::{RecordingView, ScriptView};
 
 use crate::actors::{Actor, ActorInput, Actors, Voice};
 use crate::cost::{Ledger, QuoteBook};
@@ -29,6 +29,7 @@ use crate::engine::EngineFactory;
 use crate::episode::{self, Episode};
 use crate::error::{Error, Result, refused};
 use crate::jobs::{Job, JobManager, Kind};
+use crate::providers::ProviderKind;
 use crate::python_env::{self, Downloader, UvRelease};
 use crate::recording::{Capture, Recorder};
 use crate::rental::Timing;
@@ -45,7 +46,10 @@ const MIN_FREE_BYTES_FOR_JOBS: u64 = 5_000_000_000;
 /// The connections to the outside world.
 pub struct Parts {
     pub system: Arc<dyn System>,
+    /// The keyring of Vast.ai.
     pub keyring: Box<dyn Keyring>,
+    /// The keyrings of the other providers.
+    pub provider_keyrings: Vec<(ProviderKind, Box<dyn Keyring>)>,
     pub capture: Arc<dyn Capture>,
     pub engines: Arc<dyn EngineFactory>,
     pub shells: Arc<dyn ShellProvider>,
@@ -60,7 +64,10 @@ pub struct Parts {
 pub struct App {
     pub data: DataDir,
     pub config: ConfigStore,
+    /// The Vast.ai key.
     pub keys: KeyStore,
+    /// The keys of GPU.ai, Packet.ai and RunPod.
+    provider_keys: BTreeMap<ProviderKind, KeyStore>,
     pub jobs: Arc<JobManager>,
     pub ledger: Ledger,
     pub recorder: Recorder,
@@ -90,6 +97,18 @@ pub struct Overview {
     pub recordings: Vec<RecordingView>,
 }
 
+/// A provider as shown in Settings.
+#[derive(Debug, Serialize)]
+pub struct ProviderView {
+    pub code: &'static str,
+    pub name: &'static str,
+    pub key: KeyLocation,
+    /// Said under the key: what is not known about the provider.
+    pub note: Option<&'static str>,
+    /// The provider can tell the credit that is left.
+    pub has_credit: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct SettingsView {
     pub limits: crate::cost::Limits,
@@ -98,6 +117,8 @@ pub struct SettingsView {
     pub upload_notice_accepted: bool,
     /// The key itself is never sent to the page.
     pub key: KeyLocation,
+    /// The keys of every provider: where each is kept, never the key itself.
+    pub providers: Vec<ProviderView>,
     pub installed: bool,
     pub launcher_supported: bool,
 }
@@ -106,6 +127,16 @@ impl App {
     pub fn new(data: DataDir, parts: Parts) -> Result<Arc<Self>> {
         let config = ConfigStore::open(data.config_file())?;
         let keys = KeyStore::new(parts.keyring, data.key_file());
+        let provider_keys = parts
+            .provider_keyrings
+            .into_iter()
+            .map(|(kind, keyring)| {
+                (
+                    kind,
+                    KeyStore::new(keyring, data.provider_key_file(kind.code())),
+                )
+            })
+            .collect();
         let jobs = JobManager::open(data.clone(), parts.system.clone())?;
         let ledger = Ledger::new(data.ledger_file());
         // Takes that were being recorded when the app last stopped.
@@ -117,6 +148,7 @@ impl App {
         Ok(Arc::new(App {
             config,
             keys,
+            provider_keys,
             jobs,
             ledger,
             recorder: Recorder::default(),
@@ -135,6 +167,34 @@ impl App {
         }))
     }
 
+    /// The place where the key of a provider is kept.
+    pub fn key_store(&self, kind: ProviderKind) -> Option<&KeyStore> {
+        match kind {
+            ProviderKind::Vast => Some(&self.keys),
+            other => self.provider_keys.get(&other),
+        }
+    }
+
+    pub fn set_provider_key(&self, kind: ProviderKind, value: &str) -> Result<KeyLocation> {
+        self.key_store(kind)
+            .ok_or_else(|| refused("this provider has no place for a key"))?
+            .set(value)
+    }
+
+    pub fn delete_provider_key(&self, kind: ProviderKind) -> Result<()> {
+        self.key_store(kind)
+            .ok_or_else(|| refused("this provider has no place for a key"))?
+            .delete()
+    }
+
+    /// The providers whose key is set: the only ones used (REQ-108).
+    pub fn keyed_providers(&self) -> Vec<ProviderKind> {
+        ProviderKind::ALL
+            .into_iter()
+            .filter(|k| self.key_store(*k).is_some_and(|s| s.get().is_some()))
+            .collect()
+    }
+
     pub fn settings_view(&self) -> SettingsView {
         let config: Config = self.config.get();
         SettingsView {
@@ -143,6 +203,18 @@ impl App {
             pronunciations: config.pronunciations,
             upload_notice_accepted: config.upload_notice_accepted,
             key: self.keys.location(),
+            providers: ProviderKind::ALL
+                .into_iter()
+                .map(|kind| ProviderView {
+                    code: kind.code(),
+                    name: kind.name(),
+                    key: self
+                        .key_store(kind)
+                        .map_or(KeyLocation::NotSet, KeyStore::location),
+                    note: kind.note(),
+                    has_credit: kind == ProviderKind::Vast,
+                })
+                .collect(),
             installed: python_env::is_installed(&self.data),
             launcher_supported: self.launcher_dir.is_some(),
         }
@@ -207,6 +279,28 @@ impl App {
         write_atomic(&path, desktop_entry(program)?.as_bytes())?;
         crate::store::set_mode(&path, 0o755)?;
         Ok(path)
+    }
+
+    /// Keeps the entry of the applications menu pointing at the running program: written
+    /// when it is missing or changed (the program moved). Does nothing where launchers
+    /// are not made (macOS and Windows get theirs from the release files).
+    pub fn ensure_launcher(&self, program: &std::path::Path) -> Result<Option<PathBuf>> {
+        let Some(folder) = &self.launcher_dir else {
+            return Ok(None);
+        };
+        let path = folder.join("voice-podcast.desktop");
+        let wanted = desktop_entry(program)?;
+        if std::fs::read_to_string(&path).is_ok_and(|now| now == wanted) {
+            return Ok(None);
+        }
+        self.create_launcher(program).map(Some)
+    }
+
+    /// Opens a sound or text file in the program the owner chose for it.
+    pub fn open_file(&self, path: &std::path::Path) -> Result<()> {
+        self.system
+            .open_path(path)
+            .map_err(|e| crate::error::failed(format!("cannot open {}: {e}", path.display())))
     }
 
     pub fn add_actor(&self, input: &ActorInput) -> Result<Actor> {

@@ -160,3 +160,4 @@ Never cloned: sources, `Cargo.*`, `README.md`, release snapshots, sub-documents,
 - 2026-12-07 — the whole suite runs only as the final gate after the last documentation step (fixed and rerun until it passes), specific tests before; every build and test runs under a memory limit
 - 2026-12-11 — cloned from /home/andrea/workspace/contract_broker
 - 2026-12-11 — agents are denied reading the stored Vast.ai key and the system keyring; the repository address is filled in; `.claude/settings.json` is now a template in the clone
+- 2026-12-11 — the docs check ignores git-ignored sub-documents (local-only files such as the provider comparison)

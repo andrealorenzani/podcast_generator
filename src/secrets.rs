@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Andrea Lorenzani
 
-//! The Vast.ai API key: system keyring, or a file readable only by the owner. The key
-//! is never written inside a project folder, so it cannot end up in a repository.
+//! The API keys of the GPU providers: system keyring, or a file readable only by the
+//! owner. A key is never written inside a project folder, so it cannot end up in a
+//! repository.
 
 use std::fmt;
 use std::fs;
@@ -70,7 +71,40 @@ pub trait Keyring: Send + Sync {
 }
 
 /// The keyring of the operating system (Secret Service, Keychain, Credential Manager).
-pub struct SystemKeyring;
+/// One entry per provider; Vast.ai keeps the entry name it has had since 0.1.0.
+pub struct SystemKeyring {
+    service: &'static str,
+    user: &'static str,
+}
+
+impl SystemKeyring {
+    pub fn vast() -> Self {
+        SystemKeyring {
+            service: "voice-podcast",
+            user: "vast-api-key",
+        }
+    }
+
+    /// The entry of GPU.ai, Packet.ai or RunPod: `voice-podcast/<code>`.
+    pub fn of(kind: crate::providers::ProviderKind) -> Self {
+        use crate::providers::ProviderKind::*;
+        match kind {
+            Vast => Self::vast(),
+            GpuAi => SystemKeyring {
+                service: "voice-podcast/gpuai",
+                user: "api-key",
+            },
+            PacketAi => SystemKeyring {
+                service: "voice-podcast/packetai",
+                user: "api-key",
+            },
+            RunPod => SystemKeyring {
+                service: "voice-podcast/runpod",
+                user: "api-key",
+            },
+        }
+    }
+}
 
 /// Connects the keyring library to the store of this system, once.
 fn open_store() -> std::result::Result<(), String> {
@@ -85,28 +119,26 @@ fn open_store() -> std::result::Result<(), String> {
 }
 
 impl SystemKeyring {
-    fn entry() -> std::result::Result<keyring_core::Entry, String> {
+    fn entry(&self) -> std::result::Result<keyring_core::Entry, String> {
         static STORE: LazyLock<std::result::Result<(), String>> = LazyLock::new(open_store);
         STORE.clone()?;
-        keyring_core::Entry::new("voice-podcast", "vast-api-key").map_err(|e| e.to_string())
+        keyring_core::Entry::new(self.service, self.user).map_err(|e| e.to_string())
     }
 }
 
 impl Keyring for SystemKeyring {
     fn get(&self) -> std::result::Result<Option<String>, String> {
-        match Self::entry()?.get_password() {
+        match self.entry()?.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }
     fn set(&self, value: &str) -> std::result::Result<(), String> {
-        Self::entry()?
-            .set_password(value)
-            .map_err(|e| e.to_string())
+        self.entry()?.set_password(value).map_err(|e| e.to_string())
     }
     fn delete(&self) -> std::result::Result<(), String> {
-        match Self::entry()?.delete_credential() {
+        match self.entry()?.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.to_string()),
         }

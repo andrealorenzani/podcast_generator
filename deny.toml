@@ -23,6 +23,10 @@ allow = [
     "MPL-2.0",
     "LGPL-3.0",
     "Unicode-3.0",
+    # The fonts built into the window library (epaint_default_fonts): free to embed and
+    # redistribute; the font files themselves, not code linked into this program.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
 ]
 # This program itself (GPL-3.0-only, never published to a registry).
 private = { ignore = true }

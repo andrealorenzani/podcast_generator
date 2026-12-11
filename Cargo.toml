@@ -1,6 +1,6 @@
 [package]
 name = "podcast_generator"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-only"
@@ -9,9 +9,11 @@ description = "Local app that turns a written dialogue into a podcast with clone
 publish = false
 
 [dependencies]
-axum = { version = "0.8.9", features = ["multipart"] }
 cpal = "0.18.2"
 dirs = "7.0.0"
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"] }
+egui = { version = "0.38.0", default-features = false }
+egui-file-dialog = "0.17.0"
 ebur128 = "0.1.11"
 flate2 = "1"
 hound = "3.5.1"
@@ -32,7 +34,6 @@ symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
 sysinfo = "0.40.5"
 tar = "0.4.46"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal", "macros", "sync"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
@@ -50,7 +51,9 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 windows-native-keyring-store = "1"
 
 [dev-dependencies]
-reqwest = { version = "0.13.5", default-features = false, features = ["multipart"] }
+# Only the fake Vast.ai server of the tests uses them.
+axum = "0.8.9"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "macros", "sync"] }
 tempfile = "3.27.0"
 
 # The tests process half an hour of audio sample by sample: unoptimised they take
