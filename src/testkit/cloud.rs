@@ -5,6 +5,7 @@
 //! server on this computer.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,15 +22,20 @@ use crate::audio::write_wav;
 use crate::error::{Error, Result};
 use crate::ssh::{RemoteShell, ShellProvider, Target};
 use crate::store::{copy_tree, list_files, read_json, sha256_file, write_json};
-use crate::vast::{CloudApi, CreateSpec, Instance, Offer, OfferFilter};
+use crate::vast::{CHARGES_PATH, Charge, CloudApi, CreateSpec, Instance, Offer, OfferFilter};
 
 pub fn offer(id: u64, price_per_hour: f64) -> Offer {
     Offer {
         id,
         gpu_name: "RTX 3090".into(),
         gpu_ram_gb: 24.0,
-        price_per_hour,
+        cpu_ram_gb: 64.0,
+        disk_gb: 500.0,
+        reliability: 0.99,
         location: "IT".into(),
+        price_per_hour,
+        storage_per_gb_month: 0.15,
+        download_per_gb: 0.002,
     }
 }
 
@@ -46,6 +52,7 @@ struct CloudState {
     never_ready: Option<Arc<AtomicU64>>,
     offers: Option<Vec<Offer>>,
     filters: Vec<OfferFilter>,
+    charges: Vec<Charge>,
 }
 
 #[derive(Default)]
@@ -80,7 +87,11 @@ impl FakeCloud {
         locked(&self.state).offers = Some(offers);
     }
     pub fn last_filter(&self) -> OfferFilter {
-        *locked(&self.state).filters.last().unwrap()
+        locked(&self.state).filters.last().unwrap().clone()
+    }
+    /// What the provider says it billed.
+    pub fn bill(&self, instance: u64, usd: f64) {
+        locked(&self.state).charges.push(Charge { instance, usd });
     }
     pub fn remember_key(&self, key: &str) {
         locked(&self.state).keys.push(key.to_string());
@@ -96,6 +107,7 @@ impl FakeCloud {
             ssh_host: Some("fake.host".into()),
             ssh_port: Some(2222),
             price_per_hour: 0.4,
+            started: None,
         });
         id
     }
@@ -114,6 +126,9 @@ impl CloudApi for Arc<FakeCloud> {
     fn destroy_instance(&self, id: u64) -> Result<()> {
         self.as_ref().destroy_instance(id)
     }
+    fn charges(&self, since: u64) -> Result<Vec<Charge>> {
+        self.as_ref().charges(since)
+    }
     fn credit(&self) -> Result<f64> {
         self.as_ref().credit()
     }
@@ -122,7 +137,7 @@ impl CloudApi for Arc<FakeCloud> {
 impl CloudApi for FakeCloud {
     fn search_offers(&self, filter: &OfferFilter) -> Result<Vec<Offer>> {
         let mut state = locked(&self.state);
-        state.filters.push(*filter);
+        state.filters.push(filter.clone());
         let offers = state
             .offers
             .clone()
@@ -130,6 +145,7 @@ impl CloudApi for FakeCloud {
         Ok(offers
             .into_iter()
             .filter(|o| o.price_per_hour <= filter.max_price_per_hour)
+            .filter(|o| filter.gpu_name.as_ref().is_none_or(|n| &o.gpu_name == n))
             .collect())
     }
     fn create_instance(&self, _offer: u64, spec: &CreateSpec) -> Result<u64> {
@@ -163,6 +179,9 @@ impl CloudApi for FakeCloud {
         state.destroyed += before - state.instances.len();
         Ok(())
     }
+    fn charges(&self, _since: u64) -> Result<Vec<Charge>> {
+        Ok(locked(&self.state).charges.clone())
+    }
     fn credit(&self) -> Result<f64> {
         Ok(7.25)
     }
@@ -176,6 +195,14 @@ pub struct RemoteBehaviour {
     pub corrupt_checksum: bool,
     pub fail_upload: bool,
     pub fail_download: bool,
+    /// This many uploads arrive with a damaged file.
+    pub damaged_uploads: usize,
+    /// This many downloads stop half way.
+    pub cut_downloads: usize,
+    /// This many downloads arrive with wrong bytes.
+    pub damaged_downloads: usize,
+    /// The job keeps running until [`FakeShells::finish_job`].
+    pub stall: bool,
     /// Lines of a rendering that never come back.
     pub skip_clips: usize,
     pub misreads: Vec<String>,
@@ -189,6 +216,10 @@ impl Default for RemoteBehaviour {
             corrupt_checksum: false,
             fail_upload: false,
             fail_download: false,
+            damaged_uploads: 0,
+            cut_downloads: 0,
+            damaged_downloads: 0,
+            stall: false,
             skip_clips: 0,
             misreads: Vec::new(),
         }
@@ -200,6 +231,7 @@ struct Remote {
     behaviour: RemoteBehaviour,
     uploaded: Vec<String>,
     json: HashMap<String, Value>,
+    offsets: Vec<u64>,
 }
 
 /// A rented machine simulated in a local folder.
@@ -207,6 +239,16 @@ struct Remote {
 pub struct FakeShells {
     root: PathBuf,
     remote: Arc<Mutex<Remote>>,
+}
+
+/// Changes the bytes of a file without changing its length.
+fn damage(path: &Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    match bytes.first_mut() {
+        Some(first) => *first ^= 0xff,
+        None => bytes.push(0),
+    }
+    std::fs::write(path, bytes).unwrap();
 }
 
 impl FakeShells {
@@ -225,11 +267,26 @@ impl FakeShells {
     pub fn uploaded_json(&self, name: &str) -> Value {
         locked(&self.remote).json[name].clone()
     }
-    fn local(&self, remote: &str) -> PathBuf {
+    /// The byte each download request started at.
+    pub fn fetched_offsets(&self) -> Vec<u64> {
+        locked(&self.remote).offsets.clone()
+    }
+    /// Where a remote path is on this computer.
+    pub fn local(&self, remote: &str) -> PathBuf {
         self.root.join(remote.trim_start_matches('/'))
     }
 
-    /// What `remote/run.sh` would do.
+    /// What `remote/run.sh` does until it ends.
+    pub fn finish_job(&self) {
+        self.run_job().unwrap();
+    }
+
+    fn write_status(&self, status: Value) -> Result<()> {
+        let out = self.local("/workspace/job/out");
+        std::fs::create_dir_all(&out)?;
+        write_json(&out.join("status.json"), &status)
+    }
+
     fn run_job(&self) -> Result<()> {
         let behaviour = locked(&self.remote).behaviour.clone();
         let job_dir = self.local("/workspace/job");
@@ -272,23 +329,51 @@ impl FakeShells {
                 write_wav(&path, &speech(2.5, 0.3, 24_000), 16)?;
             }
         }
-        write_json(
-            &out.join("status.json"),
-            &json!({
-                "stage": "finished", "progress": 1.0, "done": behaviour.error.is_none(),
-                "error": behaviour.error, "misreads": behaviour.misreads,
-            }),
-        )
+        self.write_status(json!({
+            "stage": "finished", "progress": 1.0, "done": behaviour.error.is_none(),
+            "error": behaviour.error, "misreads": behaviour.misreads,
+        }))
+    }
+
+    /// The folder named by `cd <folder> && ...`.
+    fn folder_of(&self, command: &str) -> PathBuf {
+        let folder = command.split_whitespace().nth(1).unwrap_or_default();
+        self.local(folder)
     }
 }
 
 impl RemoteShell for FakeShells {
     fn run(&self, command: &str) -> Result<String> {
         if command.contains("nohup bash run.sh") {
-            self.run_job()?;
+            if locked(&self.remote).behaviour.stall {
+                self.write_status(json!({"stage": "training", "progress": 0.5}))?;
+            } else {
+                self.run_job()?;
+            }
         } else if command.starts_with("cat ") {
             let status = self.local("/workspace/job/out/status.json");
             return Ok(std::fs::read_to_string(status).unwrap_or_default());
+        } else if command.contains("sha256sum -c") {
+            let folder = self.folder_of(command);
+            let sums = std::fs::read_to_string(folder.join("SHA256SUMS")).unwrap_or_default();
+            return Ok(sums
+                .lines()
+                .filter_map(|l| l.split_once("  "))
+                .map(|(sum, name)| {
+                    let ok = sha256_file(&folder.join(name)).is_ok_and(|s| s == sum);
+                    format!("{name}: {}\n", if ok { "OK" } else { "FAILED" })
+                })
+                .collect());
+        } else if command.contains("-exec sha256sum") {
+            let folder = self.folder_of(command);
+            let mut listing = String::new();
+            for name in list_files(&folder)? {
+                listing.push_str(&format!(
+                    "{}  ./{name}\n",
+                    sha256_file(&folder.join(&name))?
+                ));
+            }
+            return Ok(listing);
         } else if command.contains("rm -rf /workspace/job") {
             let _ = std::fs::remove_dir_all(self.local("/workspace/job"));
         } else if command.starts_with("tail ") {
@@ -302,21 +387,59 @@ impl RemoteShell for FakeShells {
         if state.behaviour.fail_upload {
             return Err(Error::Cloud("scp failed: connection reset".into()));
         }
-        state.uploaded = list_files(local)?;
-        state.json.clear();
-        if let Ok(job) = read_json::<Value>(&local.join("job.json")) {
-            state.json.insert("job.json".into(), job);
+        let target = self.local(remote);
+        let damaged = if local.is_dir() {
+            state.uploaded = list_files(local)?;
+            state.uploaded.retain(|f| f != "SHA256SUMS");
+            state.json.clear();
+            if let Ok(job) = read_json::<Value>(&local.join("job.json")) {
+                state.json.insert("job.json".into(), job);
+            }
+            copy_tree(local, &target)?;
+            // A clip, or else the job description.
+            let victim = state.uploaded.iter().find(|f| f.starts_with("clips/"));
+            Some(target.join(victim.map_or("job.json", String::as_str)))
+        } else {
+            std::fs::create_dir_all(target.parent().unwrap())?;
+            std::fs::copy(local, &target)?;
+            (!target.ends_with("SHA256SUMS")).then_some(target)
+        };
+        if let Some(file) = damaged
+            && state.behaviour.damaged_uploads > 0
+        {
+            state.behaviour.damaged_uploads -= 1;
+            damage(&file);
         }
-        copy_tree(local, &self.local(remote))
+        Ok(())
     }
 
-    fn download(&self, remote: &str, local: &Path) -> Result<()> {
-        if locked(&self.remote).behaviour.fail_download {
-            return Err(Error::Cloud("scp failed: connection reset".into()));
+    fn fetch(&self, remote: &str, offset: u64, into: &Path) -> Result<()> {
+        let mut state = locked(&self.remote);
+        state.offsets.push(offset);
+        if state.behaviour.fail_download {
+            return Err(Error::Cloud("ssh failed: connection reset".into()));
         }
-        let source = self.local(remote);
-        let name = source.file_name().unwrap_or_default();
-        copy_tree(&source, &local.join(name))
+        let bytes = std::fs::read(self.local(remote))?;
+        let mut rest = bytes.get(offset as usize..).unwrap_or_default().to_vec();
+        let cut = state.behaviour.cut_downloads > 0;
+        if cut {
+            state.behaviour.cut_downloads -= 1;
+            rest.truncate((rest.len() / 2).max(1));
+        } else if state.behaviour.damaged_downloads > 0 {
+            state.behaviour.damaged_downloads -= 1;
+            if let Some(first) = rest.first_mut() {
+                *first ^= 0xff;
+            }
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(into)?;
+        file.write_all(&rest)?;
+        if cut {
+            return Err(Error::Cloud("ssh failed: connection reset".into()));
+        }
+        Ok(())
     }
 }
 
@@ -339,6 +462,7 @@ struct ServerState {
     next_id: u64,
     log: Vec<(String, Value)>,
     fail: Option<(usize, u16)>,
+    charges: Vec<(u64, f64)>,
 }
 
 type Shared = Arc<Mutex<ServerState>>;
@@ -378,7 +502,13 @@ async fn answer(
     if auth != "Bearer good-key" {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let gpu = |id: u64, ram: u32, price: f64| json!({"id": id, "gpu_name": "RTX 3090", "gpu_ram": ram, "dph_total": price});
+    let gpu = |id: u64, ram: u32, price: f64| {
+        json!({
+            "id": id, "gpu_name": "RTX 3090", "gpu_ram": ram, "dph_total": price,
+            "cpu_ram": 65_536, "disk_space": 500.0, "reliability2": 0.995,
+            "geolocation": "IT", "storage_cost": 0.15, "inet_down_cost": 0.002,
+        })
+    };
     let reply = match (method.as_str(), path.as_str()) {
         ("POST", "/api/v0/bundles/") => {
             let mut unverified = gpu(14, 24_564, 0.1);
@@ -409,7 +539,8 @@ async fn answer(
                 .take(1)
                 .map(|(id, label)| {
                     json!({"id": id, "label": label, "actual_status": "running",
-                           "ssh_host": "ssh.example", "ssh_port": 2222, "dph_total": 0.4})
+                           "ssh_host": "ssh.example", "ssh_port": 2222, "dph_total": 0.4,
+                           "start_date": 1_800_000_000.5})
                 })
                 .collect();
             let next = (page + 1 < state.instances.len()).then(|| (page + 1).to_string());
@@ -427,6 +558,23 @@ async fn answer(
                 return StatusCode::NOT_FOUND.into_response();
             }
             json!({"success": true})
+        }
+        ("GET", CHARGES_PATH) => {
+            // One charge per page.
+            let page: usize = uri
+                .query()
+                .and_then(|q| q.split("next_token=").nth(1))
+                .and_then(|t| t.parse().ok())
+                .unwrap_or(0);
+            let items: Vec<Value> = state
+                .charges
+                .iter()
+                .skip(page)
+                .take(1)
+                .map(|(id, amount)| json!({"source": format!("instance-{id}"), "amount": amount}))
+                .collect();
+            let next = (page + 1 < state.charges.len()).then(|| (page + 1).to_string());
+            json!({"results": items, "next_token": next})
         }
         ("GET", "/api/v0/users/current/") => json!({"credit": 12.5}),
         _ => return StatusCode::NOT_FOUND.into_response(),
@@ -460,6 +608,10 @@ impl FakeVastServer {
             state,
             stop: Some(stop),
         }
+    }
+
+    pub fn add_charge(&self, instance: u64, usd: f64) {
+        locked(&self.state).charges.push((instance, usd));
     }
 
     pub fn instances(&self) -> Vec<(u64, String)> {

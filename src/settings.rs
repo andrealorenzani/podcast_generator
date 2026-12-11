@@ -81,6 +81,8 @@ pub struct Config {
     pub pronunciations: PronunciationLists,
     /// The owner has read that rented machines receive his recordings or voices.
     pub upload_notice_accepted: bool,
+    /// GPU hours per epoch and hour of audio, as the last training measured it.
+    pub training_hours_per_epoch: Option<f64>,
 }
 
 /// The settings the Settings popup can change.

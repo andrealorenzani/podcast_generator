@@ -12,12 +12,16 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Automatic switching between local and cloud rendering** — cloud rendering stays an explicit per-episode choice (source: 0.1.0, out of scope).
 - **Audio input list** — it shows every ALSA pseudo device, not only the real sound cards (source: 0.1.0, known limitation).
 - **Actor preview language** — the preview always speaks Italian, whatever the episode language (source: 0.1.0, known limitation).
+- **Training parameters behind the presets** — the detail presets (quick, standard, detailed, maximum) need their epochs, checkpoints and other training settings fixed by measurement, because the time and cost shown to the owner depend on them (source: 0.2.0, training questions plan).
+- **Per-line emotion tag in the editor** — each script line gets an emotion tag passed to the speech model; first check whether the upstream model accepts an instruction input. Emotions are recorded from 0.2.0, the tag comes later (source: 0.2.0, owner decision, architecture plan).
 
 ## Performance
 
 - **Local speed on the owner's laptop** — the generation speed (at most 5 hours of processing per hour of audio, REQ-007) and the memory of the CPU path are unknown until measured on the real machine with the speed check; the measurement decides whether the 0.6B model or cloud rendering is the default for long episodes (source: 0.1.0, known limitation).
 - **Speed check input** — the speed check needs a voice or one recorded sentence (source: 0.1.0, known limitation).
-- **Takes held in memory** — a take (at most 60 s) is held in memory and written when it stops, to be revisited if memory use on the laptop is a problem (source: 0.1.0, accepted deviation from the architecture plan).
+- **Cost of long jobs** — longer recordings and detailed training presets can cost more than the 5 USD per job default, which then blocks the job until the owner raises it in Settings; the default may need a new value after measurement (source: 0.2.0, risk).
+- **Take length cap** — a take is capped at 60 s and a recording has no total limit; revisit the cap if long takes are needed (source: 0.2.0, accepted deviation).
+- **Estimate constants** — the setup time, the epoch factor, the 15-minute idle limit and the 30 sentences per style and language are estimates until the first trial run; the trial run replaces them with measured values (source: 0.2.0, architecture plan).
 
 ## Quality
 
@@ -28,6 +32,15 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Vendored training script** — `sft_12hz.py` is modified (attention option added, TensorBoard removed); re-check it when the upstream commit is chosen (source: 0.1.0, accepted deviation).
 - **Live rentals** — one real rental (training) and one live cloud render, each with the owner's approval (source: 0.1.0, delivery phases 2 and 4).
 - **First real runs** — in this order: install and speed check on the laptop; then a short trial training with small credit, checking instance destruction, the self-destroy timer, credit and offer fields, and the remote pip install in the pinned image (a sox binary may be needed) (source: 0.1.0, first real-run plan).
+- **Offer fields and cost from Vast.ai** — GPU memory, disk, host reliability, location and the cost per instance must be confirmed against the live API or CLI (source: 0.2.0, REQ-091 and REQ-094 assumptions).
+- **Vast.ai live checks before the first rental** — the billing endpoint path and fields, the units of offer memory, disk and storage price, the SSH port fields, the on-instance timer and the key format for the secret scan must be confirmed against the live service, with the owner's approval (source: 0.2.0, architecture live-check list).
+- **Finished training lost if the app stays closed** — a result stays on the rented machine only until its run-time limit ends it; the app warns before that moment but cannot download while closed (source: 0.2.0, risk).
+- **Owner acceptance after 0.2.0** — one real training with the new questions, a closed-app catch-up, one cloud render with a chosen offer, and a check that no instance is left; live steps with the owner's approval (source: 0.2.0, owner acceptance plan).
+- **Cloud estimate model size** — the rough cloud estimate at the top of the encoding popup uses the model size in Settings, while the offers and the price use the voice's own model; make them agree (source: 0.2.0, code review).
+- **Crash during a download** — a crash of the app while a result is downloading still destroys the rented machine; a failed download inside a running app keeps it (source: 0.2.0, known limitation).
+- **Offers table and rented-machines banner** — the offers table and the banner with entries were not exercised in a browser; check them by hand before the first rental (source: 0.2.0, known limitation).
+- **Home folder as a git repository** — when the home folder is itself a git repository, the default data folder is refused; use `--data-dir` outside any repository until the rule is refined (source: 0.2.0, known limitation).
+- **Stale "planned" wording** — the "planned 0.2.0" wording in the voices and cloud business documents is out of date; clean it at the next release (source: 0.2.0, documentation review).
 - **Disk space for the speech software** — the app refuses to install it below 35 GB free (REQ-004), and the owner's laptop is reported to have about 19 GB free, so the install is blocked there until space is freed (source: 0.1.0, known limitation).
 - **Recording sentences repeat parts** — some script sentences repeat parts of others (source: 0.1.0, known limitation).
 - **Automated browser test of the page** — the page is checked by hand only (source: 0.1.0, known limitation).
@@ -39,6 +52,7 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **CI runner packages and supply-chain checks** — the Linux build runners need `libasound2-dev`; `cargo-deny` and pinned action versions are to be considered (source: 0.1.0, architecture review).
 - **Windows and macOS builds** — they are produced by CI but not compiled or run locally; check the first CI results (source: 0.1.0, known limitation).
 - **Workflow clone manifest** — the manifest of the workflow clone holds a hash of the CI workflow file (`.github/workflows/build.yml`) that may now be stale; re-check it (source: 0.1.0, code review).
+- **Development tooling access to the key** — a rule that keeps the development tooling from reading the system keyring and the data folder's `vast.key`; a workflow change for the owner to decide (source: 0.2.0, architecture security review).
 
 ## Licence
 

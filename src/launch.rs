@@ -14,7 +14,7 @@ use crate::error::{Result, failed, invalid};
 use crate::python_env::{HttpDownloader, uv_release, worker_command};
 use crate::recording::device::SoundCard;
 use crate::rental::Timing;
-use crate::secrets::SystemKeyring;
+use crate::secrets::{SystemKeyring, inside_project};
 use crate::ssh::OpenSsh;
 use crate::store::DataDir;
 use crate::system::RealSystem;
@@ -153,6 +153,13 @@ pub fn run(
         .clone()
         .or_else(DataDir::default_root)
         .ok_or_else(|| failed("cannot find your data folder: use --data-dir"))?;
+    // Recordings, voices and the API key must never end up in a repository.
+    if let Some(project) = inside_project(&root) {
+        return Err(invalid(format!(
+            "the data folder is inside the project {}: use --data-dir with a folder outside it",
+            project.display()
+        )));
+    }
     let data = DataDir::open(root)?;
     let parts = parts(&data);
     if options.install_launcher {
@@ -181,6 +188,13 @@ pub fn run(
         if !options.no_browser {
             open(&url);
         }
+        // Jobs left on rented machines are taken up again, without delaying the page.
+        let app = bound.server.app.clone();
+        std::thread::spawn(move || {
+            if let Err(error) = app.catch_up() {
+                tracing::warn!("cannot look for rented machines: {error}");
+            }
+        });
         bound.serve(stop).await
     })
 }
@@ -293,6 +307,26 @@ mod tests {
         assert_eq!(*second.lock().unwrap(), vec![url]);
         stop.send(()).unwrap();
         first.join().unwrap().unwrap();
+    }
+
+    // covers: REQ-093
+    #[test]
+    fn a_data_folder_inside_a_project_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join(".git")).unwrap();
+        let options = Options {
+            data_dir: Some(tmp.path().join("data")),
+            ..Default::default()
+        };
+        let error = run(
+            &options,
+            |data| fake_parts(data, tmp.path()).0,
+            |_| {},
+            async {},
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("--data-dir"), "{error}");
+        assert!(!tmp.path().join("data").exists());
     }
 
     // covers: REQ-001

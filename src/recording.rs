@@ -4,16 +4,18 @@
 //! Recording the owner's voice: sets, takes, progress and the live capture.
 //!
 //! Layout: `recordings/<voice-id>/set.json` and, per language, `takes.json` plus the
-//! 48 kHz 24-bit WAV files. Takes are never deleted, so a better model can be trained
-//! later without recording again.
+//! 48 kHz 24-bit WAV files. A take is written to disk while it is recorded (see
+//! [`take_file`]). Takes are never deleted, so a better model can be trained later
+//! without recording again.
 
 pub mod device;
 pub mod scripts;
+pub mod take_file;
 
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -23,14 +25,20 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::audio::check::{Warning, analyse, dbfs, take_warnings};
-use crate::audio::{Audio, MASTER_RATE, write_wav};
+use crate::audio::{Audio, MASTER_RATE, read_wav, write_wav};
 use crate::error::{Error, Result, failed, invalid, refused};
 use crate::store::{DataDir, create_private_dir, read_json, read_json_or_default, write_json};
 use crate::text::Language;
 use crate::voices::{Consent, check_consent};
+use take_file::TakeWriter;
 
-/// A take is stopped by itself after this long.
+/// One take (one sentence) stops growing after this long, so that a forgotten recording
+/// cannot fill the disk. There is no limit on the number of takes or on the total.
 const MAX_TAKE_SECONDS: usize = 60;
+/// How often the take on disk is made readable and flushed.
+const FLUSH_SAMPLES: usize = MASTER_RATE as usize;
+/// A take interrupted before this length holds nothing worth keeping.
+const MIN_RECOVERED_SECONDS: f64 = 0.5;
 
 /// One voice being recorded; the voice model made from it has the same id.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +61,13 @@ pub struct Take {
     pub text: String,
     pub seconds: f64,
     pub warnings: Vec<Warning>,
+    /// Emotional style of the sentence; takes of version 0.1 were all neutral.
+    #[serde(default = "neutral")]
+    pub style: String,
+}
+
+fn neutral() -> String {
+    scripts::NEUTRAL.to_string()
 }
 
 impl Take {
@@ -64,6 +79,18 @@ impl Take {
 #[derive(Debug, Clone, Serialize)]
 pub struct Progress {
     pub language: Language,
+    pub minutes: f64,
+    pub target_minutes: f64,
+    pub sentences_done: usize,
+    pub sentences_total: usize,
+    pub styles: Vec<StyleProgress>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StyleProgress {
+    pub style: String,
+    pub name: String,
+    pub direction: String,
     pub minutes: f64,
     pub target_minutes: f64,
     pub sentences_done: usize,
@@ -140,15 +167,50 @@ pub fn latest_takes(data: &DataDir, id: Uuid, language: Language) -> Result<Vec<
     Ok(latest.into_values().collect())
 }
 
-fn sentence_text(language: Language, sentence: &str) -> Result<String> {
+fn find_sentence(language: Language, sentence: &str) -> Result<scripts::Sentence> {
     scripts::sentences(language)
         .into_iter()
         .find(|s| s.id == sentence)
-        .map(|s| s.text)
         .ok_or_else(|| Error::NotFound("no such sentence".into()))
 }
 
-/// Checks a recorded take and keeps it, whatever its quality.
+/// The name of the next take of a sentence, never one that already exists.
+fn next_file(folder: &Path, all: &[Take], sentence: &str) -> String {
+    let mut number = all.iter().filter(|t| t.sentence == sentence).count() + 1;
+    loop {
+        // The sentence id was checked against the script, so it is a safe file name.
+        let file = format!("{sentence}-t{number}.wav");
+        if !folder.join(&file).exists() && !take_file::part_path(&folder.join(&file)).exists() {
+            return file;
+        }
+        number += 1;
+    }
+}
+
+/// Checks the audio of a take and adds it to the list, whatever its quality.
+fn register(
+    data: &DataDir,
+    id: Uuid,
+    language: Language,
+    sentence: scripts::Sentence,
+    file: String,
+    audio: &Audio,
+) -> Result<Take> {
+    let take = Take {
+        file,
+        sentence: sentence.id,
+        text: sentence.text,
+        style: sentence.style.to_string(),
+        seconds: audio.seconds(),
+        warnings: take_warnings(&analyse(audio)),
+    };
+    let mut all = takes(data, id, language)?;
+    all.push(take.clone());
+    write_json(&language_dir(data, id, language).join("takes.json"), &all)?;
+    Ok(take)
+}
+
+/// Keeps audio that is already in memory as a take.
 pub fn save_take(
     data: &DataDir,
     id: Uuid,
@@ -157,23 +219,75 @@ pub fn save_take(
     audio: &Audio,
 ) -> Result<Take> {
     load_set(data, id)?;
-    let text = sentence_text(language, sentence)?;
-    let mut all = takes(data, id, language)?;
-    let number = all.iter().filter(|t| t.sentence == sentence).count() + 1;
-    let take = Take {
-        // The sentence id was checked against the script, so it is a safe file name.
-        file: format!("{sentence}-t{number}.wav"),
-        sentence: sentence.to_string(),
-        text,
-        seconds: audio.seconds(),
-        warnings: take_warnings(&analyse(audio)),
-    };
+    let sentence = find_sentence(language, sentence)?;
     let folder = language_dir(data, id, language);
     create_private_dir(&folder)?;
-    write_wav(&folder.join(&take.file), audio, 24)?;
-    all.push(take.clone());
-    write_json(&folder.join("takes.json"), &all)?;
-    Ok(take)
+    let file = next_file(&folder, &takes(data, id, language)?, &sentence.id);
+    write_wav(&folder.join(&file), audio, 24)?;
+    register(data, id, language, sentence, file, audio)
+}
+
+/// Adds the take that the recorder has written to disk.
+pub fn finish_take(data: &DataDir, subject: &Subject, path: &Path) -> Result<Take> {
+    let sentence = find_sentence(subject.language, &subject.sentence)?;
+    let file = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| failed("the take has no file name"))?
+        .to_string();
+    let audio = read_wav(path)?;
+    register(data, subject.set, subject.language, sentence, file, &audio)
+}
+
+/// Rescues the takes that were being recorded when the app or the computer stopped.
+/// Call it only when nothing is being recorded. Returns how many were kept.
+pub fn recover_takes(data: &DataDir) -> Result<usize> {
+    let mut recovered = 0;
+    for set in list_sets(data)? {
+        for language in [Language::It, Language::En] {
+            let Ok(entries) = fs::read_dir(language_dir(data, set.id, language)) else {
+                continue;
+            };
+            for entry in entries {
+                let part = entry?.path();
+                match recover_one(data, set.id, language, &part) {
+                    Ok(true) => recovered += 1,
+                    Ok(false) => {}
+                    // One damaged file must not stop the app from starting.
+                    Err(error) => tracing::warn!("cannot recover a take: {error}"),
+                }
+            }
+        }
+    }
+    Ok(recovered)
+}
+
+fn recover_one(data: &DataDir, id: Uuid, language: Language, part: &Path) -> Result<bool> {
+    let Some(file) = part
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(".part"))
+        .filter(|n| n.ends_with(".wav"))
+    else {
+        return Ok(false);
+    };
+    let sentence = file
+        .rsplit_once("-t")
+        .and_then(|(sentence, _)| find_sentence(language, sentence).ok());
+    let Some(sentence) = sentence else {
+        return Ok(false);
+    };
+    let long_enough = take_file::repair(part)?
+        && read_wav(part).is_ok_and(|a| a.seconds() >= MIN_RECOVERED_SECONDS);
+    if !long_enough {
+        fs::remove_file(part)?;
+        return Ok(false);
+    }
+    let path = part.with_file_name(file);
+    fs::rename(part, &path)?;
+    let audio = read_wav(&path)?;
+    register(data, id, language, sentence, file.to_string(), &audio)?;
+    Ok(true)
 }
 
 pub fn progress(data: &DataDir, id: Uuid) -> Result<Vec<Progress>> {
@@ -184,12 +298,29 @@ pub fn progress(data: &DataDir, id: Uuid) -> Result<Vec<Progress>> {
                 .into_iter()
                 .filter(Take::usable)
                 .collect();
+            let all = scripts::sentences(language);
+            let minutes = |takes: &mut dyn Iterator<Item = &Take>| {
+                takes.map(|t| t.seconds).sum::<f64>() / 60.0
+            };
+            let styles = scripts::styles()
+                .iter()
+                .map(|style| StyleProgress {
+                    style: style.id.clone(),
+                    name: style.name.clone(),
+                    direction: style.direction.clone(),
+                    minutes: minutes(&mut good.iter().filter(|t| t.style == style.id)),
+                    target_minutes: scripts::STYLE_MINUTES,
+                    sentences_done: good.iter().filter(|t| t.style == style.id).count(),
+                    sentences_total: all.iter().filter(|s| s.style == style.id).count(),
+                })
+                .collect();
             Ok(Progress {
                 language,
-                minutes: good.iter().map(|t| t.seconds).sum::<f64>() / 60.0,
+                minutes: minutes(&mut good.iter()),
                 target_minutes: scripts::target_minutes(language),
                 sentences_done: good.len(),
-                sentences_total: scripts::sentences(language).len(),
+                sentences_total: all.len(),
+                styles,
             })
         })
         .collect()
@@ -230,7 +361,8 @@ struct Active {
     stop: Arc<AtomicBool>,
     peak: Arc<AtomicU32>,
     samples: Arc<AtomicUsize>,
-    thread: JoinHandle<Vec<f32>>,
+    /// Ends with the finished file.
+    thread: JoinHandle<Result<PathBuf>>,
 }
 
 /// At most one recording at a time.
@@ -240,18 +372,24 @@ pub struct Recorder {
 }
 
 impl Recorder {
+    /// Starts recording a sentence straight into a file of the recording set.
     pub fn start(
         &self,
+        data: &DataDir,
         capture: Arc<dyn Capture>,
         device: &str,
         channel: u16,
         subject: Subject,
     ) -> Result<()> {
-        sentence_text(subject.language, &subject.sentence)?;
+        find_sentence(subject.language, &subject.sentence)?;
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if active.is_some() {
             return Err(refused("a recording is already running"));
         }
+        let folder = language_dir(data, subject.set, subject.language);
+        create_private_dir(&folder)?;
+        let taken = takes(data, subject.set, subject.language)?;
+        let path = folder.join(next_file(&folder, &taken, &subject.sentence));
         let stop = Arc::new(AtomicBool::new(false));
         let peak = Arc::new(AtomicU32::new(0));
         let samples = Arc::new(AtomicUsize::new(0));
@@ -264,17 +402,23 @@ impl Recorder {
                 let (sink, mut source) = rtrb::RingBuffer::new(MASTER_RATE as usize * 2);
                 // The stream lives in this thread: it cannot move between threads.
                 let stream = match capture.open(&device, channel, sink) {
-                    Ok(stream) => {
-                        let _ = ready.send(Ok(()));
-                        stream
-                    }
+                    Ok(stream) => stream,
                     Err(error) => {
                         let _ = ready.send(Err(error));
-                        return Vec::new();
+                        return Err(failed("the recording did not start"));
                     }
                 };
-                let mut recorded = Vec::new();
+                let mut writer = match TakeWriter::create(&path) {
+                    Ok(writer) => writer,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return Err(failed("the recording did not start"));
+                    }
+                };
+                let _ = ready.send(Ok(()));
                 let limit = MAX_TAKE_SECONDS * MASTER_RATE as usize;
+                let mut written = 0;
+                let mut unflushed = 0;
                 loop {
                     let stopping = stop.load(Ordering::SeqCst);
                     let mut block_peak = 0.0f32;
@@ -282,13 +426,19 @@ impl Recorder {
                     while let Ok(sample) = source.pop() {
                         got = true;
                         block_peak = block_peak.max(sample.abs());
-                        if recorded.len() < limit {
-                            recorded.push(sample);
+                        if written < limit {
+                            writer.push(sample)?;
+                            written += 1;
+                            unflushed += 1;
                         }
+                    }
+                    if unflushed >= FLUSH_SAMPLES {
+                        writer.flush()?;
+                        unflushed = 0;
                     }
                     if got {
                         peak.store(block_peak.to_bits(), Ordering::SeqCst);
-                        count.store(recorded.len(), Ordering::SeqCst);
+                        count.store(written, Ordering::SeqCst);
                     }
                     if stopping {
                         break;
@@ -296,7 +446,7 @@ impl Recorder {
                     std::thread::sleep(Duration::from_millis(30));
                 }
                 drop(stream);
-                recorded
+                writer.finish()
             }
         });
         opened
@@ -320,8 +470,8 @@ impl Recorder {
         })
     }
 
-    /// Stops and returns what was recorded.
-    pub fn stop(&self) -> Result<(Subject, Audio)> {
+    /// Stops and returns the file that holds the take.
+    pub fn stop(&self) -> Result<(Subject, PathBuf)> {
         let active = self
             .active
             .lock()
@@ -329,17 +479,11 @@ impl Recorder {
             .take()
             .ok_or_else(|| refused("nothing is being recorded"))?;
         active.stop.store(true, Ordering::SeqCst);
-        let samples = active
+        let path = active
             .thread
             .join()
-            .map_err(|_| failed("the recording failed"))?;
-        Ok((
-            active.subject,
-            Audio {
-                samples,
-                rate: MASTER_RATE,
-            },
-        ))
+            .map_err(|_| failed("the recording failed"))??;
+        Ok((active.subject, path))
     }
 }
 
@@ -388,6 +532,71 @@ mod tests {
         assert_eq!(progress[0].target_minutes, 30.0);
         assert_eq!(progress[1].sentences_done, 0);
         assert_eq!(list_sets(&reopened).unwrap().len(), 1);
+        // Minutes are also counted per style.
+        let neutral = &progress[0].styles[0];
+        assert_eq!(
+            (neutral.style.as_str(), neutral.sentences_done),
+            ("neutral", 1)
+        );
+        assert_eq!(progress[0].styles.len(), 11);
+        assert_eq!(progress[0].styles[1].minutes, 0.0);
+    }
+
+    // covers: REQ-086, REQ-087
+    #[test]
+    fn a_take_carries_the_style_of_its_sentence_and_old_takes_are_neutral() {
+        let (_tmp, data, set) = setup();
+        let audio = speech(6.0, 0.35, 8_000);
+        let take = save_take(&data, set.id, Language::En, "en-sad-001", &audio).unwrap();
+        assert_eq!(take.style, "sad");
+        let sad = &progress(&data, set.id).unwrap()[1].styles[3];
+        assert_eq!(sad.style, "sad");
+        assert!((sad.minutes - 0.1).abs() < 0.001);
+        assert_eq!(sad.target_minutes, scripts::STYLE_MINUTES);
+        let old: Take = serde_json::from_str(
+            r#"{"sentence":"it-0001","file":"a.wav","text":"x","seconds":4.0,"warnings":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.style, "neutral");
+    }
+
+    // covers: REQ-085
+    #[test]
+    fn a_take_is_on_disk_while_it_is_recorded_and_survives_a_crash() {
+        let (_tmp, data, set) = setup();
+        let folder = language_dir(&data, set.id, Language::It);
+        create_private_dir(&folder).unwrap();
+        let mut writer = TakeWriter::create(&folder.join("it-0001-t1.wav")).unwrap();
+        for sample in speech(2.0, 0.3, 48_000).samples {
+            writer.push(sample).unwrap();
+        }
+        writer.flush().unwrap();
+        for _ in 0..1000 {
+            writer.push(0.1).unwrap();
+        }
+        // The program dies: nothing finishes the file.
+        std::mem::forget(writer);
+        // A take with almost nothing in it, and files that are not takes.
+        let mut short = TakeWriter::create(&folder.join("it-0002-t1.wav")).unwrap();
+        short.push(0.1).unwrap();
+        short.flush().unwrap();
+        std::mem::forget(short);
+        fs::write(folder.join("it-0003-t1.wav.part"), b"garbage").unwrap();
+        fs::write(folder.join("unknown-t1.wav.part"), b"garbage").unwrap();
+
+        assert_eq!(recover_takes(&data).unwrap(), 1);
+        let all = takes(&data, set.id, Language::It).unwrap();
+        assert_eq!(all.len(), 1);
+        assert!(
+            all[0].seconds >= 2.0 && all[0].seconds < 2.1,
+            "{}",
+            all[0].seconds
+        );
+        let audio = read_wav(&take_path(&data, set.id, Language::It, &all[0])).unwrap();
+        assert!((audio.seconds() - all[0].seconds).abs() < 1e-9);
+        assert!(!folder.join("it-0002-t1.wav.part").exists());
+        assert!(!folder.join("it-0003-t1.wav.part").exists());
+        assert_eq!(recover_takes(&data).unwrap(), 0);
     }
 
     // covers: REQ-036, REQ-021
@@ -440,7 +649,7 @@ mod tests {
     // covers: REQ-020, REQ-021
     #[test]
     fn record_with_the_chosen_device_and_channel() {
-        let (_tmp, _data, set) = setup();
+        let (_tmp, data, set) = setup();
         let capture = Arc::new(FakeCapture::new(speech(2.0, 0.5, 48_000).samples));
         let recorder = Recorder::default();
         let subject = Subject {
@@ -452,15 +661,15 @@ mod tests {
         assert!(recorder.stop().is_err());
         assert!(
             recorder
-                .start(capture.clone(), "missing", 0, subject.clone())
+                .start(&data, capture.clone(), "missing", 0, subject.clone())
                 .is_err()
         );
         recorder
-            .start(capture.clone(), "USB card", 1, subject.clone())
+            .start(&data, capture.clone(), "USB card", 1, subject.clone())
             .unwrap();
         assert!(
             recorder
-                .start(capture.clone(), "USB card", 1, subject.clone())
+                .start(&data, capture.clone(), "USB card", 1, subject.clone())
                 .is_err()
         );
         capture.wait_until_sent();
@@ -471,9 +680,14 @@ mod tests {
             }
             std::thread::yield_now();
         };
-        assert!(level.peak_dbfs > -60.0 || level.peak_dbfs <= -60.0);
-        let (done, audio) = recorder.stop().unwrap();
+        assert!(level.peak_dbfs.is_finite());
+        // The audio is already in a file before the recording is stopped.
+        let part = language_dir(&data, set.id, Language::It).join("it-0001-t1.wav.part");
+        assert!(part.is_file());
+        let (done, path) = recorder.stop().unwrap();
         assert_eq!(done, subject);
+        assert!(!part.exists());
+        let audio = read_wav(&path).unwrap();
         assert_eq!(audio.rate, 48_000);
         assert_eq!(audio.samples.len(), 96_000);
         assert_eq!(capture.opened(), vec![("USB card".to_string(), 1)]);
@@ -481,6 +695,13 @@ mod tests {
             sentence: "it-9999".into(),
             ..subject
         };
-        assert!(recorder.start(capture, "USB card", 0, unknown).is_err());
+        assert!(
+            recorder
+                .start(&data, capture, "USB card", 0, unknown)
+                .is_err()
+        );
+        let take = finish_take(&data, &done, &path).unwrap();
+        assert_eq!(take.file, "it-0001-t1.wav");
+        assert_eq!(takes(&data, set.id, Language::It).unwrap().len(), 1);
     }
 }

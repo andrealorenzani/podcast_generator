@@ -12,7 +12,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::store::DataDir;
-use crate::testkit::{Fakes, fake_parts, recorded_set};
+use crate::testkit::{Fakes, fake_parts, ready_set};
 
 struct Running {
     _tmp: TempDir,
@@ -404,7 +404,8 @@ fn an_episode_goes_from_text_to_audio_through_the_api() {
     );
 }
 
-// covers: REQ-020, REQ-031, REQ-032, REQ-010, REQ-035, REQ-038, REQ-014, REQ-081
+// covers: REQ-020, REQ-031, REQ-032, REQ-010, REQ-035, REQ-038, REQ-014, REQ-081,
+// covers: REQ-086, REQ-087, REQ-088, REQ-090, REQ-091, REQ-094
 #[test]
 fn recording_training_and_cloud_rendering_through_the_api() {
     let web = start();
@@ -426,6 +427,11 @@ fn recording_training_and_cloud_rendering_through_the_api() {
     web.get("/recordings/level");
     let take = web.post("/recordings/stop", json!(null));
     assert_eq!(take["sentence"], sentence.as_str());
+    assert_eq!(sentences[0]["style"], "neutral");
+    // Minutes per style and language, with the minimum of each.
+    let progress = &web.get("/state")["recordings"][0]["progress"][0];
+    assert_eq!(progress["styles"].as_array().unwrap().len(), 11);
+    assert!(progress["styles"][1]["target_minutes"].as_f64().unwrap() > 0.0);
     let audio = format!("/api/recordings/{}/it/{sentence}/audio", id(&set));
     assert_eq!(web.file(&audio).0, StatusCode::OK);
     assert_eq!(
@@ -433,18 +439,42 @@ fn recording_training_and_cloud_rendering_through_the_api() {
         StatusCode::NOT_FOUND
     );
 
-    let ready = recorded_set(&web.app.data, 130);
-    let voice = ready.id.to_string();
+    // Not enough recorded: what is missing is listed and no offer is made.
+    web.put("/key", json!({"key": "good-key"}));
+    let check = web.get(&format!("/training/{}/check?languages=it", id(&set)));
+    assert_eq!(check["readiness"]["passed"], false);
+    assert!(!check["readiness"]["missing"].as_array().unwrap().is_empty());
+    let refused = format!("/training/{}/offers", id(&set));
     assert_eq!(
-        web.get(&format!("/training/{voice}/check"))["ready_for_trial"],
+        web.status(Method::POST, &refused, json!({})),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        web.status(
+            Method::GET,
+            &format!("/training/{}/check?languages=fr", id(&set)),
+            json!(null)
+        ),
+        StatusCode::NOT_FOUND
+    );
+
+    let voice = ready_set(&web.app.data).id.to_string();
+    assert_eq!(
+        web.get(&format!("/training/{voice}/check?languages=it"))["readiness"]["passed"],
         true
     );
-    web.put("/key", json!({"key": "good-key"}));
     for trial in [true, false] {
-        let quote = web.post(
-            &format!("/training/{voice}/quote?trial={trial}"),
-            json!(null),
+        let choices = json!({"trial": trial, "languages": ["it"], "detail": "quick"});
+        let offers = web.post(&format!("/training/{voice}/offers"), choices.clone());
+        assert_eq!(offers["selected"], 10);
+        assert_eq!(
+            offers["offers"][0]["location"],
+            offers["offers"][1]["location"]
         );
+        assert!(offers["offers"][0]["cpu_ram_gb"].is_number());
+        assert!(offers["offers"][0]["estimated_total"].is_number());
+        assert_eq!(offers["rental"]["disk_gb"], 80);
+        let quote = web.post(&format!("/training/{voice}/quote"), choices);
         assert_eq!(quote["offer"]["price_per_hour"], 0.4);
         let job = web.post(
             "/training/start",
@@ -452,7 +482,7 @@ fn recording_training_and_cloud_rendering_through_the_api() {
         );
         let job = web.wait(&job);
         assert_eq!(job["state"], "done", "{job}");
-        assert!(job["cost_usd"].is_number());
+        assert!(job["cost_usd"].is_number() && job["estimate_usd"].is_number());
     }
     let candidates = web.get(&format!("/training/{voice}/candidates"));
     let name = candidates["checkpoints"][0]["name"]
@@ -483,12 +513,25 @@ fn recording_training_and_cloud_rendering_through_the_api() {
     let episode = web.post("/episodes", json!({"title": "Cloud", "language": "it"}));
     let path = format!("/episodes/{}", id(&episode));
     web.put(&path, json!({"text": "Me: Ciao a tutti."}));
-    let quote = web.post(&format!("{path}/cloud-quote"), json!(null));
+    let offers = web.post(&format!("{path}/offers"), json!({}));
+    assert_eq!(offers["selected"], 10);
+    let quote = web.post(&format!("{path}/cloud-quote"), json!({"offer_id": 11}));
+    assert_eq!(quote["offer"]["id"], 11);
     let job = web.post("/cloud-render", json!({"quote_id": quote["id"]}));
     assert_eq!(web.wait(&job)["state"], "done");
 
     let old = web.fakes.cloud.add_instance("voice-podcast-old");
-    assert_eq!(web.get("/leftovers")[0]["id"], old);
-    web.post(&format!("/leftovers/{old}/destroy"), json!(null));
-    assert!(web.get("/leftovers").as_array().unwrap().is_empty());
+    assert_eq!(web.get("/instances")[0]["id"], old);
+    assert_eq!(web.get("/instances")[0]["state"], "idle");
+    assert!(
+        web.post("/catch-up", json!(null))
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    web.post(&format!("/instances/{old}/destroy"), json!(null));
+    assert!(web.get("/instances").as_array().unwrap().is_empty());
+    let costs = web.get("/costs");
+    assert!(costs["total"].as_f64().unwrap() >= 0.0);
+    assert_eq!(costs["rentals"].as_array().unwrap().len(), 3);
 }

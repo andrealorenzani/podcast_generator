@@ -3,13 +3,25 @@
 
 use std::collections::HashSet;
 
+use serde_json::json;
+
 use super::*;
 use crate::cost::{Ledger, Limits, Purpose, QuoteBook, QuoteRequest};
 use crate::rental::Timing;
 use crate::testkit::{
-    FakeCloud, FakeEngines, FakeShells, FakeSystem, RemoteBehaviour, TestMonitor, offer,
+    FakeCloud, FakeEngines, FakeShells, FakeSystem, RemoteBehaviour, TestMonitor, offer, ready_set,
     recorded_set,
 };
+
+const ITALIAN: [Language; 1] = [Language::It];
+
+fn italian(trial: bool) -> TrainingInput {
+    TrainingInput {
+        trial,
+        languages: Some(ITALIAN.to_vec()),
+        ..Default::default()
+    }
+}
 
 struct World {
     _tmp: tempfile::TempDir,
@@ -38,13 +50,18 @@ fn world() -> World {
 
 impl World {
     fn train(&self, voice: Uuid, trial: bool, monitor: &TestMonitor) -> Result<String> {
+        let limits = Limits::default();
+        let (plan, model_size, rental) = italian(trial).resolve(ModelSize::Large, &limits)?;
         let quote = QuoteBook::default().issue(
             QuoteRequest {
                 purpose: Purpose::Training { voice, trial },
                 offer: offer(10, 0.4),
-                estimated_hours: estimated_hours(trial),
-                limits: Limits::default(),
-                model_size: ModelSize::Large,
+                rental,
+                estimated_hours: 1.0,
+                model_gb: 10.0,
+                limits,
+                model_size,
+                training: Some(plan),
                 notices: vec![],
             },
             0,
@@ -63,11 +80,12 @@ impl World {
             },
             engines: &self.engines,
         }
-        .run(&quote, voice, trial, Uuid::new_v4(), monitor)
+        .run(&quote, voice, Uuid::new_v4(), monitor)
+        .map(|done| done.message)
     }
 }
 
-// covers: REQ-026, REQ-024
+// covers: REQ-026, REQ-024, REQ-088
 #[test]
 fn local_problems_are_listed_before_any_rental() {
     let world = world();
@@ -80,7 +98,7 @@ fn local_problems_are_listed_before_any_rental() {
         &crate::testkit::speech(1.0, 0.3, 48_000),
     )
     .unwrap();
-    let report = check(&world.data, set.id).unwrap();
+    let report = check(&world.data, set.id, &ITALIAN).unwrap();
     assert_eq!(report.clips, 3);
     assert!(
         report
@@ -88,12 +106,16 @@ fn local_problems_are_listed_before_any_rental() {
             .iter()
             .any(|p| p.contains("it-0100") && p.contains("short"))
     );
-    assert!(!report.ready_for_trial);
-    let error = world
-        .train(set.id, true, &TestMonitor::default())
-        .unwrap_err();
-    assert!(error.to_string().contains("at least 5"));
+    assert!(!report.readiness.passed);
+    // Neither a trial nor a full training uploads or rents anything yet.
+    for trial in [true, false] {
+        let error = world
+            .train(set.id, trial, &TestMonitor::default())
+            .unwrap_err();
+        assert!(error.to_string().contains("not complete"), "{error}");
+    }
     assert_eq!(world.cloud.created(), 0);
+    assert!(world.shells.uploaded_files().is_empty());
     // A deleted file is also found.
     let take = &recording::latest_takes(&world.data, set.id, Language::It).unwrap()[0];
     fs::remove_file(recording::take_path(
@@ -104,7 +126,7 @@ fn local_problems_are_listed_before_any_rental() {
     ))
     .unwrap();
     assert!(
-        check(&world.data, set.id)
+        check(&world.data, set.id, &ITALIAN)
             .unwrap()
             .problems
             .iter()
@@ -117,6 +139,7 @@ fn clip(i: usize) -> Clip {
         path: format!("{i}").into(),
         text: "t".into(),
         language: Language::It,
+        style: "neutral".into(),
         seconds: 5.0,
     }
 }
@@ -133,26 +156,39 @@ fn five_percent_of_the_clips_are_held_out() {
     }
 }
 
-// covers: REQ-024, REQ-029, REQ-030
+// covers: REQ-024, REQ-029, REQ-030, REQ-086, REQ-089, REQ-090
 #[test]
-fn the_bundle_has_transcripts_at_the_model_rate_and_the_pinned_model() {
+fn the_bundle_has_every_clip_with_transcript_and_style_and_the_chosen_settings() {
     let world = world();
     let set = recorded_set(&world.data, 24);
     let folder = world.data.root().join("bundle");
-    let reference = build_bundle(&world.data, &set, false, ModelSize::Large, &folder).unwrap();
-    assert!(!reference.is_empty());
+    let input = TrainingInput {
+        detail: Some(Detail::Detailed),
+        checkpoints: Some(3),
+        batch_size: Some(4),
+        ..italian(false)
+    };
+    let (plan, _, _) = input.resolve(ModelSize::Large, &Limits::default()).unwrap();
+    let bundle = build_bundle(&world.data, &set, &plan, ModelSize::Small, &folder).unwrap();
+    assert!(!bundle.reference_text.is_empty());
+    assert!((bundle.audio_hours - 24.0 * 5.0 / 3600.0).abs() < 1e-6);
     let train = fs::read_to_string(folder.join("train_raw.jsonl")).unwrap();
     let held = fs::read_to_string(folder.join("holdout.jsonl")).unwrap();
     assert_eq!((train.lines().count(), held.lines().count()), (23, 1));
     for line in train.lines() {
         let entry: serde_json::Value = serde_json::from_str(line).unwrap();
         assert_eq!(entry["ref_audio"], "ref.wav");
+        assert_eq!(entry["style"], "neutral");
         assert!(!entry["text"].as_str().unwrap().is_empty());
         let audio = read_wav(&folder.join(entry["audio"].as_str().unwrap())).unwrap();
         assert_eq!(audio.rate, MODEL_SAMPLE_RATE);
     }
     let job: serde_json::Value = read_json(&folder.join("job.json")).unwrap();
-    assert_eq!(job["base_model"], "Qwen/Qwen3-TTS-12Hz-1.7B-Base");
+    assert_eq!(job["base_model"], "Qwen/Qwen3-TTS-12Hz-0.6B-Base");
+    assert_eq!(
+        (&job["epochs"], &job["keep_checkpoints"], &job["batch_size"]),
+        (&json!(10), &json!(3), &json!(4))
+    );
     assert_eq!(job["test_sentences"].as_array().unwrap().len(), 4);
     for file in [
         "run.sh",
@@ -164,19 +200,22 @@ fn the_bundle_has_transcripts_at_the_model_rate_and_the_pinned_model() {
     ] {
         assert!(folder.join(file).is_file(), "{file}");
     }
+    // A trial takes a handful of clips only.
+    let (trial, _, _) = italian(true)
+        .resolve(ModelSize::Large, &Limits::default())
+        .unwrap();
+    let small = world.data.root().join("trial");
+    build_bundle(&world.data, &set, &trial, ModelSize::Large, &small).unwrap();
+    let lines = fs::read_to_string(small.join("train_raw.jsonl")).unwrap();
+    assert_eq!(lines.lines().count(), 11);
 }
 
-// covers: REQ-037, REQ-029, REQ-027, REQ-032, REQ-034, REQ-036, REQ-012
+// covers: REQ-037, REQ-029, REQ-027, REQ-032, REQ-034, REQ-036, REQ-012, REQ-089
 #[test]
 fn trial_then_full_training_then_choice() {
     let world = world();
-    let set = recorded_set(&world.data, 130);
+    let set = ready_set(&world.data);
     let monitor = TestMonitor::default();
-    // The full run is not possible before the trial has passed.
-    let early = world.train(set.id, false, &monitor).unwrap_err();
-    assert!(early.to_string().contains("trial"), "{early}");
-    assert_eq!(world.cloud.created(), 0);
-
     let message = world.train(set.id, true, &monitor).unwrap();
     assert!(message.contains("trial worked"));
     assert!(
@@ -199,6 +238,20 @@ fn trial_then_full_training_then_choice() {
         "{message}"
     );
     assert!(monitor.logs().iter().any(|l| l.contains("clips/0003.wav")));
+    assert!(
+        monitor
+            .logs()
+            .iter()
+            .any(|l| l.contains("checksums verified"))
+    );
+    // Every clip went up.
+    let clips = world
+        .shells
+        .uploaded_files()
+        .iter()
+        .filter(|f| f.starts_with("clips/"))
+        .count();
+    assert_eq!(clips, 122);
     assert!(world.cloud.running().is_empty());
     let candidates = load_candidates(&world.data, set.id).unwrap();
     assert_eq!(candidates.checkpoints.len(), 2);
@@ -217,7 +270,7 @@ fn trial_then_full_training_then_choice() {
         recording::latest_takes(&world.data, set.id, Language::It)
             .unwrap()
             .len(),
-        130
+        122
     );
 }
 
@@ -233,6 +286,27 @@ fn every_failure_destroys_the_instance() {
             error: Some("CUDA out of memory".into()),
             ..Default::default()
         },
+    ];
+    let world = world();
+    let set = ready_set(&world.data);
+    for behaviour in broken {
+        world.shells.set(behaviour);
+        assert!(world.train(set.id, true, &TestMonitor::default()).is_err());
+        assert!(world.cloud.running().is_empty());
+    }
+    assert_eq!(world.cloud.created(), 2);
+    assert_eq!(world.cloud.destroyed(), 2);
+    assert!(
+        !recording::load_set(&world.data, set.id)
+            .unwrap()
+            .trial_passed
+    );
+}
+
+// covers: REQ-029, REQ-092
+#[test]
+fn a_model_that_does_not_arrive_intact_stays_on_the_rented_machine() {
+    let broken = [
         RemoteBehaviour {
             corrupt_checksum: true,
             ..Default::default()
@@ -247,26 +321,28 @@ fn every_failure_destroys_the_instance() {
         },
     ];
     let world = world();
-    let set = recorded_set(&world.data, 6);
-    for behaviour in broken {
+    let set = ready_set(&world.data);
+    for (count, behaviour) in broken.into_iter().enumerate() {
         world.shells.set(behaviour);
-        assert!(world.train(set.id, true, &TestMonitor::default()).is_err());
-        assert!(world.cloud.running().is_empty());
+        // Each kept machine holds its worst-case cost against the spending limit.
+        let ledger = world.data.ledger_file();
+        let _ = fs::remove_file(ledger);
+        let error = world
+            .train(set.id, true, &TestMonitor::default())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("still rented"), "{error}");
+        assert_eq!(world.cloud.running().len(), count + 1);
     }
-    assert_eq!(world.cloud.created(), 5);
-    assert_eq!(world.cloud.destroyed(), 5);
-    assert!(
-        !recording::load_set(&world.data, set.id)
-            .unwrap()
-            .trial_passed
-    );
+    assert_eq!(world.cloud.destroyed(), 0);
+    assert!(load_candidates(&world.data, set.id).is_err());
 }
 
 #[test]
 fn a_full_disk_stops_the_job_before_renting() {
     let mut world = world();
     world.system = FakeSystem::with_free_disk(1_000_000_000);
-    let set = recorded_set(&world.data, 6);
+    let set = ready_set(&world.data);
     let error = world
         .train(set.id, true, &TestMonitor::default())
         .unwrap_err();

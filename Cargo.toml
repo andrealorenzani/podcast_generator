@@ -1,8 +1,8 @@
 [package]
 name = "podcast_generator"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 license = "GPL-3.0-only"
 authors = ["Andrea Lorenzani"]
 description = "Local app that turns a written dialogue into a podcast with cloned or described voices, in Italian and English"
@@ -39,6 +39,11 @@ uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# The tests process half an hour of audio sample by sample: unoptimised they take
+# ten times longer.
+[profile.test]
+opt-level = 2
 
 [profile.release]
 lto = "thin"

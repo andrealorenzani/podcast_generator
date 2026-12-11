@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Andrea Lorenzani
 
-//! Training a voice on a rented GPU: local checks, upload, remote training, download,
-//! checksum verification, and the owner's choice of the best checkpoint.
+//! Training a voice on a rented GPU: the owner's choices, local checks, upload, remote
+//! training, download, checksum verification, and the choice of the best checkpoint.
 //!
 //! Only the owner starts a training; nothing in episode generation calls this module.
+
+mod choices;
+mod readiness;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,6 +15,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
+
+pub use choices::{
+    ASSUMED_HOURS_PER_EPOCH, Detail, NEEDS, Plan, TrainingInput, chosen_languages, estimated_hours,
+    measured_hours_per_epoch, model_gb,
+};
+pub use readiness::{Need, Readiness, readiness};
 
 use crate::audio::check::{MAX_CLIP_SECONDS, MIN_CLIP_SECONDS, analyse, take_warnings};
 use crate::audio::{MODEL_SAMPLE_RATE, read_wav, resample, write_wav};
@@ -22,7 +31,7 @@ use crate::jobs::Monitor;
 use crate::models;
 use crate::python_env::write_scripts;
 use crate::recording::{self, RecordingSet};
-use crate::rental::Rental;
+use crate::rental::{Record, Rental, Session, Task};
 use crate::settings::ModelSize;
 use crate::store::{
     DataDir, copy_tree, create_private_dir, is_safe_relative, read_json, sha256_file, write_atomic,
@@ -31,15 +40,9 @@ use crate::store::{
 use crate::text::Language;
 use crate::voices::{self, VoiceMeta};
 
-/// GPU memory needed for training.
-pub const GPU_RAM_GB: u32 = 24;
-/// Disk of the rented machine.
-pub const REMOTE_DISK_GB: u32 = 80;
 /// Free space needed on the laptop for the downloaded checkpoints.
 const LOCAL_FREE_BYTES: u64 = 15_000_000_000;
 const TRIAL_CLIPS: usize = 12;
-const MIN_TRIAL_CLIPS: usize = 5;
-const MIN_FULL_MINUTES: f64 = 10.0;
 /// Name of the speaker inside every trained checkpoint.
 const SPEAKER: &str = "owner";
 /// The same sentences are rendered by every checkpoint, to compare them.
@@ -62,42 +65,54 @@ const TEST_SENTENCES: [(Language, &str); 4] = [
     ),
 ];
 
-/// Estimated GPU hours, used for the price shown before renting.
-pub fn estimated_hours(trial: bool) -> f64 {
-    if trial { 0.5 } else { 2.0 }
-}
-
 #[derive(Debug, Clone)]
 pub struct Clip {
     pub path: PathBuf,
     pub text: String,
     pub language: Language,
+    /// Emotional style it was read in.
+    pub style: String,
     pub seconds: f64,
 }
 
 /// The result of the local check, shown before anything is rented.
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckReport {
+    /// Recordings that will not be used, and why.
     pub problems: Vec<String>,
     pub clips: usize,
     pub minutes: f64,
     pub held_out: usize,
-    pub ready_for_trial: bool,
-    pub ready_for_training: bool,
+    pub readiness: Readiness,
     pub trial_passed: bool,
 }
 
-/// The usable clips of a recording, and what is wrong with the others.
-pub fn select_clips(data: &DataDir, set: &RecordingSet) -> Result<(Vec<Clip>, Vec<String>)> {
-    let mut clips = Vec::new();
-    let mut problems = Vec::new();
-    for language in [Language::It, Language::En] {
+/// What the recordings give for a training.
+#[derive(Debug, Default)]
+pub struct Selection {
+    pub clips: Vec<Clip>,
+    pub problems: Vec<String>,
+    /// Recordings without a transcript.
+    pub untranscribed: Vec<(Language, String)>,
+}
+
+/// The usable clips of the chosen languages, and what is wrong with the others.
+pub fn select_clips(
+    data: &DataDir,
+    set: &RecordingSet,
+    languages: &[Language],
+) -> Result<Selection> {
+    let mut out = Selection::default();
+    for &language in languages {
         for take in recording::latest_takes(data, set.id, language)? {
             let path = recording::take_path(data, set.id, language, &take);
-            let mut reject =
-                |why: &str| problems.push(format!("Sentence {}: {why}", take.sentence));
+            let mut reject = |why: &str| {
+                out.problems
+                    .push(format!("Sentence {}: {why}", take.sentence))
+            };
             if take.text.trim().is_empty() {
                 reject("it has no transcript");
+                out.untranscribed.push((language, take.sentence.clone()));
                 continue;
             }
             let Ok(audio) = read_wav(&path) else {
@@ -111,10 +126,11 @@ pub fn select_clips(data: &DataDir, set: &RecordingSet) -> Result<(Vec<Clip>, Ve
                 .map(|w| w.message)
                 .collect();
             if blocking.is_empty() {
-                clips.push(Clip {
+                out.clips.push(Clip {
                     path,
                     text: take.text,
                     language,
+                    style: take.style,
                     seconds: audio.seconds(),
                 });
             } else {
@@ -122,7 +138,7 @@ pub fn select_clips(data: &DataDir, set: &RecordingSet) -> Result<(Vec<Clip>, Ve
             }
         }
     }
-    Ok((clips, problems))
+    Ok(out)
 }
 
 /// Keeps 5% of the clips (at least one) out of training, spread over the recording.
@@ -145,72 +161,72 @@ pub fn split_holdout(clips: Vec<Clip>) -> (Vec<Clip>, Vec<Clip>) {
     (train, held)
 }
 
-pub fn check(data: &DataDir, id: Uuid) -> Result<CheckReport> {
+pub fn check(data: &DataDir, id: Uuid, languages: &[Language]) -> Result<CheckReport> {
     let set = recording::load_set(data, id)?;
-    let (clips, mut problems) = select_clips(data, &set)?;
-    let minutes = clips.iter().map(|c| c.seconds).sum::<f64>() / 60.0;
-    let count = clips.len();
-    let (_, held) = split_holdout(clips);
-    let ready_for_trial = count >= MIN_TRIAL_CLIPS;
-    let ready_for_training = ready_for_trial && minutes >= MIN_FULL_MINUTES;
-    if !ready_for_trial {
-        problems.push(format!(
-            "Record at least {MIN_TRIAL_CLIPS} good sentences for a trial."
-        ));
-    } else if !ready_for_training {
-        problems.push(format!(
-            "A full training needs at least {MIN_FULL_MINUTES:.0} minutes; you have {minutes:.1}."
-        ));
-    }
+    let selection = select_clips(data, &set, languages)?;
+    let readiness = readiness(&selection.clips, &selection.untranscribed, languages);
+    let minutes = selection.clips.iter().map(|c| c.seconds).sum::<f64>() / 60.0;
+    let count = selection.clips.len();
+    let (_, held) = split_holdout(selection.clips);
     Ok(CheckReport {
-        problems,
+        problems: selection.problems,
         clips: count,
         minutes,
         held_out: held.len(),
-        ready_for_trial,
-        ready_for_training,
+        readiness,
         trial_passed: set.trial_passed,
     })
 }
 
-/// Whether a training of this kind may be started.
-pub fn allowed(data: &DataDir, id: Uuid, trial: bool) -> Result<()> {
-    let report = check(data, id)?;
-    if trial && !report.ready_for_trial {
-        return Err(refused(format!(
-            "record at least {MIN_TRIAL_CLIPS} good sentences first"
-        )));
+/// Refuses a training until the recordings are enough.
+pub fn require_ready(report: &CheckReport) -> Result<()> {
+    if report.readiness.passed {
+        return Ok(());
     }
-    if !trial && !report.ready_for_training {
-        return Err(refused(format!(
-            "record at least {MIN_FULL_MINUTES:.0} minutes of good sentences first"
-        )));
-    }
-    if !trial && !report.trial_passed {
-        return Err(refused(
-            "run the short trial training first: it checks the whole chain",
-        ));
-    }
-    Ok(())
+    let missing = &report.readiness.missing;
+    let first: Vec<&str> = missing.iter().take(3).map(String::as_str).collect();
+    Err(refused(format!(
+        "the recordings are not complete yet ({} things missing): {}",
+        missing.len(),
+        first.join("; ")
+    )))
 }
 
-/// Writes everything the rented machine needs into `folder`. Returns the reference text.
+/// What went into a bundle.
+#[derive(Debug)]
+pub struct Bundle {
+    pub reference_text: String,
+    /// Hours of audio the training goes through.
+    pub audio_hours: f64,
+}
+
+/// Writes everything the rented machine needs into `folder`.
 pub fn build_bundle(
     data: &DataDir,
     set: &RecordingSet,
-    trial: bool,
+    plan: &Plan,
     model: ModelSize,
     folder: &Path,
-) -> Result<String> {
-    let (mut clips, _) = select_clips(data, set)?;
-    if trial {
+) -> Result<Bundle> {
+    let mut clips = select_clips(data, set, &plan.languages)?.clips;
+    if plan.trial {
         clips.truncate(TRIAL_CLIPS);
     }
+    let audio_hours = clips.iter().map(|c| c.seconds).sum::<f64>() / 3600.0;
     let (train, held) = split_holdout(clips);
-    // The same reference clip, of about eight seconds, is used on every line.
+    // The same reference clip, of about eight seconds, is used on every line; a calm
+    // one if there is any.
+    let distance = |c: &Clip| {
+        let calm = if c.style == recording::scripts::NEUTRAL {
+            0.0
+        } else {
+            100.0
+        };
+        calm + (c.seconds - 8.0).abs()
+    };
     let reference = train
         .iter()
-        .min_by(|a, b| (a.seconds - 8.0).abs().total_cmp(&(b.seconds - 8.0).abs()))
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
         .ok_or_else(|| invalid("there are no clips to train on"))?
         .clone();
     create_private_dir(&folder.join("clips"))?;
@@ -231,7 +247,7 @@ pub fn build_bundle(
                 "{}\n",
                 json!({
                     "audio": name, "text": clip.text, "ref_audio": "ref.wav",
-                    "language": clip.language.model_name(),
+                    "language": clip.language.model_name(), "style": clip.style,
                 })
             ));
         }
@@ -247,15 +263,18 @@ pub fn build_bundle(
             "mode": "train",
             "speaker": SPEAKER,
             "base_model": model.base_model(),
-            "epochs": if trial { 1 } else { 6 },
-            "keep_checkpoints": if trial { 1 } else { 2 },
-            "batch_size": 2,
-            "learning_rate": 2e-6,
+            "epochs": plan.epochs,
+            "keep_checkpoints": plan.checkpoints,
+            "batch_size": plan.batch_size,
+            "learning_rate": plan.learning_rate,
             "test_sentences": sentences,
         }),
     )?;
     write_remote_scripts(folder)?;
-    Ok(reference.text)
+    Ok(Bundle {
+        reference_text: reference.text,
+        audio_hours,
+    })
 }
 
 /// The scripts of the rented machine, shared with cloud rendering.
@@ -331,6 +350,29 @@ fn verify_results(folder: &Path) -> Result<Results> {
     Ok(results)
 }
 
+/// What is needed to finish a training, also after the app was closed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrainingTask {
+    pub voice: Uuid,
+    pub plan: Plan,
+    pub reference_text: String,
+    pub base_model: String,
+    pub audio_hours: f64,
+}
+
+/// A training that succeeded.
+#[derive(Debug)]
+pub struct Done {
+    pub message: String,
+    /// GPU hours per epoch and hour of audio, if it could be measured.
+    pub hours_per_epoch: Option<f64>,
+}
+
+struct Fetched {
+    misreads: usize,
+    training_seconds: Option<u64>,
+}
+
 pub struct TrainingRun<'a> {
     pub data: &'a DataDir,
     pub rental: Rental<'a>,
@@ -343,80 +385,136 @@ impl TrainingRun<'_> {
         &self,
         quote: &Quote,
         voice: Uuid,
-        trial: bool,
         job: Uuid,
         monitor: &dyn Monitor,
-    ) -> Result<String> {
-        allowed(self.data, voice, trial)?;
+    ) -> Result<Done> {
+        let plan = quote
+            .training
+            .clone()
+            .ok_or_else(|| refused("this price is not for a training"))?;
+        require_ready(&check(self.data, voice, &plan.languages)?)?;
         let free = self.rental.system.free_disk_bytes(self.data.root());
         if free.is_some_and(|f| f < LOCAL_FREE_BYTES) {
             return Err(refused(
                 "free at least 15 GB of disk space for the downloaded model",
             ));
         }
-        let mut set = recording::load_set(self.data, voice)?;
+        let set = recording::load_set(self.data, voice)?;
         let work = self.data.job_work(job);
-        let bundle = work.join("bundle");
-        let download = work.join("download");
         monitor.progress(0.01, "preparing the clips");
-        let reference_text = build_bundle(self.data, &set, trial, quote.model_size, &bundle)?;
-        create_private_dir(&download)?;
+        let bundle = work.join("bundle");
+        let built = build_bundle(self.data, &set, &plan, quote.model_size, &bundle)?;
+        let task = TrainingTask {
+            voice,
+            plan,
+            reference_text: built.reference_text,
+            base_model: quote.model_size.base_model().to_string(),
+            audio_hours: built.audio_hours,
+        };
+        let outcome = self.rental.run(
+            quote,
+            job,
+            &work,
+            Task::Training(task.clone()),
+            monitor,
+            |session| {
+                session.start(&bundle)?;
+                self.fetch(session, &task, &work, monitor)
+            },
+        );
+        self.finish(&task, &work, outcome, monitor)
+    }
 
-        let outcome = self
-            .rental
-            .run(quote, job, &work, REMOTE_DISK_GB, monitor, |session| {
-                let status = session.run_bundle(&bundle)?;
-                for misread in &status.misreads {
-                    monitor.log(&format!("check this recording: {misread}"));
-                }
-                session.check()?;
-                monitor.progress(0.88, "downloading the model");
-                session
-                    .shell
-                    .download("/workspace/job/out/results", &download)?;
-                let results = verify_results(&download.join("results"))?;
-                Ok((results, status.misreads.len()))
-            });
-        let outcome = outcome.and_then(|(results, misreads)| {
-            let target = self.data.candidates(voice);
-            let _ = fs::remove_dir_all(&target);
-            create_private_dir(&target)?;
-            copy_or_move(&download.join("results"), &target)?;
-            fs::copy(bundle.join("ref.wav"), target.join("reference.wav"))?;
-            write_json(
-                &target.join("candidates.json"),
-                &Candidates {
-                    checkpoints: results.checkpoints,
-                    base_model: quote.model_size.base_model().to_string(),
-                    reference_text,
-                    sentences: TEST_SENTENCES.iter().map(|s| s.1.to_string()).collect(),
-                },
-            )?;
-            Ok(misreads)
+    /// Follows a training started by an earlier run of the app, and fetches it.
+    pub fn resume(&self, record: Record, monitor: &dyn Monitor) -> Result<Done> {
+        let Task::Training(task) = record.task.clone() else {
+            return Err(failed("this rental is not a training"));
+        };
+        let work = self.data.job_work(record.job);
+        let outcome = self.rental.resume(record, &work, monitor, |session| {
+            self.fetch(session, &task, &work, monitor)
         });
-        // Clips and downloads are copies; the recordings stay where they are.
-        let _ = fs::remove_dir_all(&bundle);
-        let _ = fs::remove_dir_all(&download);
-        let misreads = outcome?;
-        let note = if misreads > 0 {
-            format!(" {misreads} recordings may be misread: see the log.")
+        self.finish(&task, &work, outcome, monitor)
+    }
+
+    /// Waits for the end of the remote job and brings the checkpoints here.
+    fn fetch(
+        &self,
+        session: &Session,
+        task: &TrainingTask,
+        work: &Path,
+        monitor: &dyn Monitor,
+    ) -> Result<Fetched> {
+        let followed = session.follow()?;
+        for misread in &followed.status.misreads {
+            monitor.log(&format!("check this recording: {misread}"));
+        }
+        monitor.progress(0.88, "downloading the model");
+        let download = work.join("download");
+        session.download("/workspace/job/out/results", &download)?;
+        let results = verify_results(&download)?;
+        let target = self.data.candidates(task.voice);
+        let _ = fs::remove_dir_all(&target);
+        create_private_dir(&target)?;
+        copy_tree(&download, &target)?;
+        fs::copy(work.join("bundle/ref.wav"), target.join("reference.wav"))?;
+        write_json(
+            &target.join("candidates.json"),
+            &Candidates {
+                checkpoints: results.checkpoints,
+                base_model: task.base_model.clone(),
+                reference_text: task.reference_text.clone(),
+                sentences: TEST_SENTENCES.iter().map(|s| s.1.to_string()).collect(),
+            },
+        )?;
+        Ok(Fetched {
+            misreads: followed.status.misreads.len(),
+            training_seconds: followed.training_seconds,
+        })
+    }
+
+    fn finish(
+        &self,
+        task: &TrainingTask,
+        work: &Path,
+        outcome: Result<Fetched>,
+        monitor: &dyn Monitor,
+    ) -> Result<Done> {
+        // Clips and downloads are copies; the recordings stay where they are. They are
+        // still needed while the machine is rented.
+        if Record::load(work).map_or(true, |r| r.finished) {
+            let _ = fs::remove_dir_all(work.join("bundle"));
+            let _ = fs::remove_dir_all(work.join("download"));
+        }
+        let fetched = outcome?;
+        let note = if fetched.misreads > 0 {
+            format!(
+                " {} recordings may be misread: see the log.",
+                fetched.misreads
+            )
         } else {
             String::new()
         };
-        if trial {
+        let hours_per_epoch = fetched.training_seconds.and_then(|seconds| {
+            measured_hours_per_epoch(seconds, task.plan.epochs, task.audio_hours)
+        });
+        let message = if task.plan.trial {
             monitor.progress(0.97, "loading the result on this laptop");
-            self.try_on_laptop(voice)?;
+            self.try_on_laptop(task.voice)?;
+            let mut set = recording::load_set(self.data, task.voice)?;
             set.trial_passed = true;
             recording::save_set(self.data, &set)?;
-            let _ = fs::remove_dir_all(self.data.candidates(voice));
-            Ok(format!(
+            let _ = fs::remove_dir_all(self.data.candidates(task.voice));
+            format!(
                 "The trial worked, including loading the result here. You can start the full training.{note}"
-            ))
+            )
         } else {
-            Ok(format!(
-                "Training finished: listen to the samples and choose the best one.{note}"
-            ))
-        }
+            format!("Training finished: listen to the samples and choose the best one.{note}")
+        };
+        Ok(Done {
+            message,
+            hours_per_epoch,
+        })
     }
 
     /// The last link of the chain: the downloaded model speaks on this computer.
@@ -435,15 +533,6 @@ impl TrainingRun<'_> {
             return Err(failed("the trained model produced no sound"));
         }
         Ok(())
-    }
-}
-
-/// Renames when possible (same disk), otherwise copies.
-fn copy_or_move(from: &Path, to: &Path) -> Result<()> {
-    if fs::rename(from, to).is_ok() {
-        Ok(())
-    } else {
-        copy_tree(from, to)
     }
 }
 

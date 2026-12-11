@@ -4,6 +4,8 @@ Back to the [architecture overview](architecture.md). Versions are the latest pu
 
 ## Rust crates
 
+- 0.2.0 adds no crate: takes use `hound`, checksums use `sha2`, the Vast.ai calls use `reqwest`, timestamps use `std`. Rejected for 0.2.0: `jiff` 1.1.1 and `time` 0.3.55 (not needed), `ssh-key` 0.7.0 (keys stay with `ssh-keygen`). Dev tool at release: `cargo-deny` (MIT or Apache-2.0) in the gate.
+
 | Crate | Version | Licence | Used for | Reason |
 |---|---|---|---|---|
 | `axum` | 0.8.9 | MIT | HTTP server and routes | Plan; tokio ecosystem |

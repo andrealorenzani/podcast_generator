@@ -9,13 +9,24 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 use super::*;
+use crate::cost::RentalInput;
 use crate::engine::VoiceSpec;
 use crate::episode::EpisodeChange;
 use crate::generation::{LineState, Origin};
 use crate::jobs::State;
 use crate::recording::Subject;
-use crate::testkit::{FakeEngines, Fakes, RemoteBehaviour, fake_parts, recorded_set};
+use crate::rental::Record;
+use crate::testkit::{FakeEngines, Fakes, RemoteBehaviour, fake_parts, ready_set, recorded_set};
 use crate::text::Language;
+use crate::training::TrainingInput;
+
+fn italian(trial: bool) -> TrainingInput {
+    TrainingInput {
+        trial,
+        languages: Some(vec![Language::It]),
+        ..Default::default()
+    }
+}
 
 fn setup() -> (TempDir, Arc<App>, Fakes) {
     setup_with(|_| {})
@@ -249,28 +260,53 @@ fn sentences_are_recorded_one_at_a_time_from_the_chosen_channel() {
     assert!(app.stop_recording().is_err());
 }
 
-// covers: REQ-010, REQ-015, REQ-016, REQ-084
+// covers: REQ-010, REQ-015, REQ-016, REQ-027, REQ-090, REQ-091, REQ-095
 #[test]
 fn nothing_is_rented_before_the_owner_confirms_a_price() {
     let (_tmp, app, fakes) = setup();
-    let set = recorded_set(&app.data, 12);
-    let error = app.training_quote(set.id, true).unwrap_err().to_string();
+    let set = ready_set(&app.data);
+    let error = app
+        .training_quote(set.id, &italian(true))
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("API key"), "{error}");
     assert!(app.credit().is_err());
-    assert!(app.leftovers().unwrap().is_empty());
+    assert!(app.instances().unwrap().is_empty());
+    assert!(app.catch_up().unwrap().is_empty());
     app.keys.set("good-key").unwrap();
     let credit = app.credit().unwrap();
     assert_eq!(credit.usd, 7.25);
     assert!(credit.reminder.contains("auto top-up off"));
 
-    let quote = app.training_quote(set.id, true).unwrap();
+    let offers = app.training_offers(set.id, &italian(false)).unwrap();
+    assert_eq!(offers.selected, Some(10));
+    assert_eq!(offers.offers.len(), 2);
+    assert!(offers.offers[0].estimated_total < offers.offers[1].estimated_total);
+    // Every detail level says what it takes, more detail costing more.
+    assert_eq!(offers.presets.len(), 4);
+    assert!(offers.presets[3].cost > offers.presets[0].cost);
+    assert!(!offers.speed_measured);
+
+    let quote = app.training_quote(set.id, &italian(false)).unwrap();
     // The cheapest offer that fits, with the cost shown.
     assert_eq!(quote.offer.price_per_hour, 0.4);
     assert_eq!(fakes.cloud.last_filter().min_gpu_ram_gb, 24);
     assert!(quote.estimated_cost > 0.0 && quote.worst_case_cost >= quote.estimated_cost);
     assert!(quote.notices.iter().any(|n| n.contains("third party")));
     assert!(quote.notices.iter().any(|n| n.contains("timer")));
+    assert!(quote.notices.iter().any(|n| n.contains("short trial")));
     assert_eq!(fakes.cloud.created(), 0);
+
+    // The owner may pick another offer; one that is no longer there is not replaced.
+    let mut chosen = italian(true);
+    chosen.rental.offer_id = Some(11);
+    chosen.destroy_after_download = Some(false);
+    let other = app.training_quote(set.id, &chosen).unwrap();
+    assert_eq!(other.offer.id, 11);
+    assert!(other.notices.iter().any(|n| n.contains("keep the machine")));
+    chosen.rental.offer_id = Some(999);
+    let gone = app.training_quote(set.id, &chosen).unwrap_err().to_string();
+    assert!(gone.contains("gone"), "{gone}");
 
     // The first time, the upload notice must be accepted.
     let error = app.start_training(quote.id, false).unwrap_err().to_string();
@@ -281,8 +317,25 @@ fn nothing_is_rented_before_the_owner_confirms_a_price() {
     assert_eq!(fakes.cloud.created(), 0);
 
     fakes.cloud.set_offers(vec![]);
-    let none = app.training_quote(set.id, true).unwrap_err().to_string();
+    let none = app
+        .training_quote(set.id, &italian(true))
+        .unwrap_err()
+        .to_string();
     assert!(none.contains("USD per hour"), "{none}");
+}
+
+// covers: REQ-087, REQ-088
+#[test]
+fn incomplete_recordings_are_never_offered_a_training() {
+    let (_tmp, app, fakes) = setup();
+    app.keys.set("good-key").unwrap();
+    let set = recorded_set(&app.data, 12);
+    for input in [italian(true), italian(false), TrainingInput::default()] {
+        let error = app.training_offers(set.id, &input).unwrap_err().to_string();
+        assert!(error.contains("not complete"), "{error}");
+        assert!(app.training_quote(set.id, &input).is_err());
+    }
+    assert_eq!(fakes.cloud.created(), 0);
 }
 
 // covers: REQ-037, REQ-032, REQ-031, REQ-028, REQ-033, REQ-036
@@ -291,9 +344,8 @@ fn a_trial_training_ends_with_a_voice_chosen_by_ear() {
     let (_tmp, app, fakes) = setup();
     app.keys.set("good-key").unwrap();
     let anna = described(&app, "Anna");
-    let set = recorded_set(&app.data, 130);
-    assert!(app.training_quote(set.id, false).is_err());
-    let trial = app.training_quote(set.id, true).unwrap();
+    let set = ready_set(&app.data);
+    let trial = app.training_quote(set.id, &italian(true)).unwrap();
     done(&app, app.start_training(trial.id, true).unwrap());
     assert!(!app.recordings().unwrap()[0].has_candidates);
     fakes.shells.set(RemoteBehaviour {
@@ -301,7 +353,8 @@ fn a_trial_training_ends_with_a_voice_chosen_by_ear() {
         misreads: vec!["clips/it-0001.wav was misread".into()],
         ..Default::default()
     });
-    let quote = app.training_quote(set.id, false).unwrap();
+    let quote = app.training_quote(set.id, &italian(false)).unwrap();
+    assert!(!quote.notices.iter().any(|n| n.contains("short trial")));
     // The upload notice was accepted before the first rental.
     let job = done(&app, app.start_training(quote.id, false).unwrap());
     // The popup has the log and the cost.
@@ -336,7 +389,7 @@ fn a_trial_training_ends_with_a_voice_chosen_by_ear() {
         Voice::Model { voice_id: voice.id }
     );
     // The recordings stay.
-    assert_eq!(recording_count(&app, set.id), 130);
+    assert_eq!(recording_count(&app, set.id), 122);
     // A voice in use cannot be deleted.
     assert!(
         app.remove_voice(voice.id)
@@ -384,7 +437,7 @@ fn recording_count(app: &App, set: Uuid) -> usize {
         .count()
 }
 
-// covers: REQ-081, REQ-082, REQ-083, REQ-080
+// covers: REQ-081, REQ-082, REQ-083, REQ-080, REQ-084, REQ-095
 #[test]
 fn a_half_done_episode_can_be_finished_in_the_cloud() {
     let (_tmp, app, fakes) = setup_with(|p| p.engines = Arc::new(FakeEngines::failing_after(3)));
@@ -394,7 +447,7 @@ fn a_half_done_episode_can_be_finished_in_the_cloud() {
     let id = episode_with(&app, DIALOGUE);
     // Before the voices exist there is nothing to upload.
     assert!(
-        app.cloud_quote(id)
+        app.cloud_quote(id, &RentalInput::default())
             .unwrap_err()
             .to_string()
             .contains("Preview")
@@ -405,7 +458,25 @@ fn a_half_done_episode_can_be_finished_in_the_cloud() {
     );
     assert!(app.config.get().actors.get(anna.id).is_ok());
 
-    let quote = app.cloud_quote(id).unwrap();
+    // The offers come with the time and the total, the cheapest one preselected.
+    let offers = app.render_offers(id, &RentalInput::default()).unwrap();
+    assert_eq!(offers.selected, Some(10));
+    assert!(offers.estimated_hours > 0.0 && offers.offers[0].estimated_total > 0.0);
+    assert_eq!(fakes.cloud.created(), 0);
+    let choice = RentalInput {
+        offer_id: Some(11),
+        disk_gb: Some(60),
+        max_hours: Some(2.0),
+        ..Default::default()
+    };
+    let other = app.cloud_quote(id, &choice).unwrap();
+    assert_eq!(
+        (other.offer.id, other.disk_gb, other.max_hours),
+        (11, 60, 2.0)
+    );
+
+    let quote = app.cloud_quote(id, &RentalInput::default()).unwrap();
+    assert_eq!(quote.offer.id, 10);
     assert!(
         quote
             .notices
@@ -429,7 +500,7 @@ fn a_half_done_episode_can_be_finished_in_the_cloud() {
     assert!(app.export_file(id, "mp3").unwrap().is_file());
     assert!(app.encode_options(id).unwrap().warning.is_some());
     assert!(
-        app.cloud_quote(id)
+        app.cloud_quote(id, &RentalInput::default())
             .unwrap_err()
             .to_string()
             .contains("already")
@@ -438,15 +509,284 @@ fn a_half_done_episode_can_be_finished_in_the_cloud() {
 
 // covers: REQ-014
 #[test]
-fn leftover_machines_are_listed_and_destroyed() {
+fn forgotten_machines_are_listed_as_idle_and_destroyed_only_when_asked() {
     let (_tmp, app, fakes) = setup();
     app.keys.set("good-key").unwrap();
     let ours = fakes.cloud.add_instance("voice-podcast-old");
     let other = fakes.cloud.add_instance("somebody-else");
-    let list = app.leftovers().unwrap();
+    // Looking, also at start-up, destroys nothing.
+    assert!(app.catch_up().unwrap().is_empty());
+    let list = app.instances().unwrap();
     assert_eq!(list.iter().map(|i| i.id).collect::<Vec<_>>(), vec![ours]);
-    assert!(app.destroy_leftover(other).is_err());
-    app.destroy_leftover(ours).unwrap();
-    assert!(app.leftovers().unwrap().is_empty());
+    assert_eq!(list[0].state, InstanceState::Idle);
+    assert!(!list[0].can_reconnect);
+    assert_eq!(fakes.cloud.running().len(), 2);
+    assert!(app.destroy_instance(other).is_err());
+    app.destroy_instance(ours).unwrap();
+    assert!(app.instances().unwrap().is_empty());
     assert_eq!(fakes.cloud.running().len(), 1);
+}
+
+/// Waits for something another thread is about to do.
+fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    for _ in 0..6000 {
+        if ready() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("never happened: {what}");
+}
+
+/// The app as it is found after being closed while a rented machine was working:
+/// a copy of the data folder taken at that moment, with its own fake cloud.
+struct Reopened {
+    _tmp: TempDir,
+    app: Arc<App>,
+    fakes: Fakes,
+    job: Uuid,
+}
+
+fn close_during(
+    start: impl FnOnce(&Arc<App>) -> Job,
+    prepare: impl FnOnce(&Arc<App>),
+    instance_survives: bool,
+) -> Reopened {
+    let (_tmp, app, fakes) = setup_with(|p| p.timing.poll = std::time::Duration::from_millis(30));
+    app.keys.set("good-key").unwrap();
+    prepare(&app);
+    fakes.shells.set(RemoteBehaviour {
+        stall: true,
+        ..Default::default()
+    });
+    let job = start(&app).id;
+    until("the upload", || {
+        let now = app.jobs.get(job).unwrap();
+        assert!(now.state.is_active(), "{} {:?}", now.message, now.log);
+        Record::load(&app.data.job_work(job)).is_ok_and(|r| r.uploaded)
+    });
+    until("the first news", || {
+        app.jobs.get(job).unwrap().activity_at.is_some()
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let copy = tmp.path().join("data");
+    until("a quiet moment to copy", || {
+        let _ = std::fs::remove_dir_all(&copy);
+        crate::store::copy_tree(app.data.root(), &copy).is_ok()
+    });
+    // The first app is gone; stopping its job only touches its own fake cloud.
+    app.jobs.cancel(job).unwrap();
+    app.jobs.wait(job).unwrap();
+
+    let data = DataDir::open(copy).unwrap();
+    let (mut parts, fakes) = fake_parts(&data, &tmp.path().join("apps"));
+    parts.timing.poll = std::time::Duration::from_millis(5);
+    let label = Record::load(&data.job_work(job)).unwrap().label();
+    if instance_survives {
+        fakes.cloud.add_instance(&label);
+    }
+    let app = App::new(data, parts).unwrap();
+    app.keys.set("good-key").unwrap();
+    assert_eq!(app.jobs.get(job).unwrap().state, State::Interrupted);
+    Reopened {
+        _tmp: tmp,
+        app,
+        fakes,
+        job,
+    }
+}
+
+fn close_during_training(instance_survives: bool) -> (Reopened, Uuid) {
+    let mut voice = None;
+    let reopened = close_during(
+        |app| {
+            let set = ready_set(&app.data);
+            voice = Some(set.id);
+            let quote = app.training_quote(set.id, &italian(false)).unwrap();
+            app.start_training(quote.id, true).unwrap()
+        },
+        |_| {},
+        instance_survives,
+    );
+    (reopened, voice.unwrap())
+}
+
+// covers: REQ-092, REQ-014, REQ-094
+#[test]
+fn a_training_running_when_the_app_was_closed_is_followed_and_downloaded() {
+    let (r, voice) = close_during_training(true);
+    let listed = r.app.instances().unwrap();
+    assert_eq!(listed[0].state, InstanceState::Idle);
+    assert!(listed[0].can_reconnect, "{}", listed[0].reason);
+    assert!(listed[0].minutes_left.is_some_and(|m| m > 300));
+
+    let taken_up = r.app.catch_up().unwrap();
+    assert_eq!(taken_up.iter().map(|j| j.id).collect::<Vec<_>>(), [r.job]);
+    // Asking twice does not follow it twice.
+    assert!(r.app.catch_up().unwrap().is_empty());
+    until("news from the machine", || {
+        r.app.jobs.get(r.job).unwrap().activity_at.is_some()
+    });
+    let working = r.app.instances().unwrap().remove(0);
+    assert_eq!(working.state, InstanceState::Working);
+    assert_eq!(working.job, Some(r.job));
+    assert!(r.app.destroy_instance(working.id).is_err());
+
+    // A quarter of an hour without news: it is wasting money.
+    r.fakes.system.advance(16 * 60);
+    let stuck = r.app.instances().unwrap().remove(0);
+    assert_eq!(stuck.state, InstanceState::Idle);
+    assert!(stuck.cost_so_far > 0.1);
+
+    r.fakes.shells.finish_job();
+    let job = r.app.jobs.wait(r.job).unwrap();
+    assert_eq!(job.state, State::Done, "{} {:?}", job.message, job.log);
+    assert!(r.app.recordings().unwrap().iter().any(|v| v.has_candidates));
+    assert!(crate::training::load_candidates(&r.app.data, voice).is_ok());
+    assert!(r.fakes.cloud.running().is_empty());
+    assert!(Record::load(&r.app.data.job_work(r.job)).is_err());
+
+    // The amount is an estimate until Vast.ai gives the bill.
+    let costs = r.app.costs().unwrap();
+    assert_eq!(costs.total_billed, None);
+    assert!(costs.total_estimated > 0.0);
+    assert_eq!(costs.total, costs.total_estimated);
+    r.fakes.cloud.bill(1, 0.42);
+    let costs = r.app.costs().unwrap();
+    assert_eq!(costs.total_billed, Some(0.42));
+    assert_eq!(costs.total, 0.42);
+    assert_eq!(costs.rentals[0].billed, Some(0.42));
+    assert!(costs.rentals[0].estimate > 0.0);
+}
+
+// covers: REQ-092, REQ-014
+#[test]
+fn a_machine_that_vanished_while_the_app_was_closed_is_written_off() {
+    let (r, _) = close_during_training(false);
+    assert!(r.app.catch_up().unwrap().is_empty());
+    let job = r.app.jobs.get(r.job).unwrap();
+    assert!(job.message.contains("no longer exists"), "{}", job.message);
+    assert!(Record::load(&r.app.data.job_work(r.job)).is_err());
+    assert!(r.app.costs().unwrap().rentals[0].spent.is_some());
+}
+
+// covers: REQ-092, REQ-014
+#[test]
+fn an_unfinished_upload_is_left_for_the_owner_to_destroy() {
+    let (r, _) = close_during_training(true);
+    let folder = r.app.data.job_work(r.job);
+    let mut record = Record::load(&folder).unwrap();
+    record.uploaded = false;
+    record.instance = None;
+    record.save(&folder).unwrap();
+    assert!(r.app.catch_up().unwrap().is_empty());
+    // Found again by its label.
+    assert_eq!(Record::load(&folder).unwrap().instance, Some(1));
+    assert!(r.app.jobs.get(r.job).unwrap().message.contains("upload"));
+    assert_eq!(r.fakes.cloud.running().len(), 1);
+    r.app.destroy_instance(1).unwrap();
+    assert!(r.fakes.cloud.running().is_empty());
+    assert!(Record::load(&folder).is_err());
+    assert!(r.app.jobs.get(r.job).unwrap().message.contains("destroyed"));
+}
+
+// covers: REQ-092, REQ-081
+#[test]
+fn an_encoding_running_when_the_app_was_closed_is_finished() {
+    let episode = std::cell::Cell::new(None);
+    let r = close_during(
+        |app| {
+            let id = episode.get().unwrap();
+            let quote = app.cloud_quote(id, &RentalInput::default()).unwrap();
+            app.cloud_encode(quote.id, true).unwrap()
+        },
+        |app| {
+            let anna = described(app, "Anna");
+            done(app, app.preview_actor(anna.id).unwrap());
+            episode.set(Some(episode_with(app, "Anna: Hello from far away.")));
+        },
+        true,
+    );
+    assert_eq!(r.app.catch_up().unwrap().len(), 1);
+    r.fakes.shells.finish_job();
+    let job = r.app.jobs.wait(r.job).unwrap();
+    assert_eq!(job.state, State::Done, "{} {:?}", job.message, job.log);
+    let id = r.app.jobs.get(r.job).unwrap().target.unwrap();
+    assert_eq!(r.app.lines(id).unwrap().unwrap().pending(), 0);
+    assert!(r.app.export_file(id, "mp3").unwrap().is_file());
+    assert!(r.fakes.cloud.running().is_empty());
+}
+
+/// Asserts that the machine of a job whose download failed is listed and can be retried.
+fn kept_after_failed_download(app: &App, fakes: &Fakes, job: Job) -> RentedInstance {
+    let job = finish(app, job);
+    assert_eq!(job.state, State::Failed);
+    assert!(job.message.contains("still rented"), "{}", job.message);
+    assert!(job.instance_id.is_some());
+    assert_eq!(fakes.cloud.running().len(), 1);
+    let listed = app.instances().unwrap().remove(0);
+    assert_eq!(listed.state, InstanceState::Idle);
+    assert!(listed.can_reconnect, "{}", listed.reason);
+    assert!(listed.minutes_left.is_some_and(|m| m > 0));
+    listed
+}
+
+fn failing_download() -> RemoteBehaviour {
+    RemoteBehaviour {
+        fail_download: true,
+        ..Default::default()
+    }
+}
+
+// covers: REQ-092, REQ-014
+#[test]
+fn a_failed_download_of_a_training_can_be_retried() {
+    let (_tmp, app, fakes) = setup();
+    app.keys.set("good-key").unwrap();
+    let set = ready_set(&app.data);
+    fakes.shells.set(failing_download());
+    let quote = app.training_quote(set.id, &italian(false)).unwrap();
+    let job = app.start_training(quote.id, true).unwrap();
+    let id = job.id;
+    kept_after_failed_download(&app, &fakes, job);
+
+    fakes.shells.set(RemoteBehaviour::default());
+    assert_eq!(app.catch_up().unwrap().len(), 1);
+    let job = app.jobs.wait(id).unwrap();
+    assert_eq!(job.state, State::Done, "{} {:?}", job.message, job.log);
+    assert!(crate::training::load_candidates(&app.data, set.id).is_ok());
+    assert!(fakes.cloud.running().is_empty());
+    assert_eq!(fakes.cloud.created(), 1);
+}
+
+// covers: REQ-092, REQ-081, REQ-014
+#[test]
+fn a_failed_download_of_an_encoding_can_be_retried_or_given_up() {
+    let (_tmp, app, fakes) = setup();
+    app.keys.set("good-key").unwrap();
+    let anna = described(&app, "Anna");
+    done(&app, app.preview_actor(anna.id).unwrap());
+    let start = |text: &str| {
+        let id = episode_with(&app, text);
+        fakes.shells.set(failing_download());
+        let quote = app.cloud_quote(id, &RentalInput::default()).unwrap();
+        (id, app.cloud_encode(quote.id, true).unwrap())
+    };
+
+    let (episode, job) = start("Anna: Hello from far away.");
+    let job_id = job.id;
+    kept_after_failed_download(&app, &fakes, job);
+    fakes.shells.set(RemoteBehaviour::default());
+    assert_eq!(app.catch_up().unwrap().len(), 1);
+    assert_eq!(app.jobs.wait(job_id).unwrap().state, State::Done);
+    assert_eq!(app.lines(episode).unwrap().unwrap().pending(), 0);
+    assert!(fakes.cloud.running().is_empty());
+
+    // The owner gives up instead: only his word destroys it.
+    let (_, job) = start("Anna: Another one.");
+    let job_id = job.id;
+    let listed = kept_after_failed_download(&app, &fakes, job);
+    app.destroy_instance(listed.id).unwrap();
+    assert!(fakes.cloud.running().is_empty());
+    assert!(app.jobs.get(job_id).unwrap().message.contains("destroyed"));
 }

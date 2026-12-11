@@ -2,6 +2,11 @@
 // Copyright (C) 2026 Andrea Lorenzani
 
 //! The part of the Vast.ai REST API the app uses.
+//!
+//! Not yet confirmed against the live service: the units of the offer fields (assumed
+//! MB for memory, GB for disk, USD per GB and month for storage, USD per GB for the
+//! download) and the billing address [`CHARGES_PATH`] with the shape of its answer.
+//! Everything is converted here, once.
 
 use std::time::Duration;
 
@@ -15,16 +20,29 @@ use crate::secrets::Secret;
 
 pub const BASE_URL: &str = "https://console.vast.ai";
 const ATTEMPTS: u32 = 3;
-/// The instance list is paged; this bounds the loop.
+/// The lists are paged; this bounds the loops.
 const MAX_PAGES: usize = 40;
+/// What Vast.ai has billed, per instance (to be confirmed against the live service).
+pub const CHARGES_PATH: &str = "/api/v0/charges/";
+const MB_PER_GB: f64 = 1024.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Offer {
     pub id: u64,
     pub gpu_name: String,
     pub gpu_ram_gb: f64,
-    pub price_per_hour: f64,
+    /// System memory of the machine.
+    pub cpu_ram_gb: f64,
+    /// Disk the host can give.
+    pub disk_gb: f64,
+    /// From 0 to 1, as measured by Vast.ai.
+    pub reliability: f64,
     pub location: String,
+    pub price_per_hour: f64,
+    /// USD per GB of disk per month.
+    pub storage_per_gb_month: f64,
+    /// USD per GB downloaded by the machine.
+    pub download_per_gb: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -35,13 +53,24 @@ pub struct Instance {
     pub ssh_host: Option<String>,
     pub ssh_port: Option<u16>,
     pub price_per_hour: f64,
+    /// When it was rented, in seconds since the Unix epoch.
+    pub started: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// An amount billed by Vast.ai for an instance.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Charge {
+    pub instance: u64,
+    pub usd: f64,
+}
+
+#[derive(Debug, Clone)]
 pub struct OfferFilter {
     pub min_gpu_ram_gb: u32,
     pub max_price_per_hour: f64,
     pub disk_gb: u32,
+    /// Only this GPU model, e.g. `RTX 3090`.
+    pub gpu_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +90,8 @@ pub trait CloudApi: Send + Sync {
     fn list_instances(&self) -> Result<Vec<Instance>>;
     /// Destroying an instance that is already gone is not an error.
     fn destroy_instance(&self, id: u64) -> Result<()>;
+    /// What was billed for instances since a time (seconds since the Unix epoch).
+    fn charges(&self, since: u64) -> Result<Vec<Charge>>;
     /// Prepaid credit in US dollars.
     fn credit(&self) -> Result<f64>;
 }
@@ -171,12 +202,20 @@ impl VastClient {
 }
 
 fn parse_offer(value: &Value) -> Option<Offer> {
+    let number = |name: &str| value[name].as_f64().filter(|n| n.is_finite() && *n >= 0.0);
     Some(Offer {
         id: value["id"].as_u64()?,
         gpu_name: value["gpu_name"].as_str().unwrap_or("GPU").to_string(),
-        gpu_ram_gb: value["gpu_ram"].as_f64()? / 1024.0,
-        price_per_hour: value["dph_total"].as_f64().filter(|p| *p > 0.0)?,
+        gpu_ram_gb: number("gpu_ram")? / MB_PER_GB,
+        cpu_ram_gb: number("cpu_ram").unwrap_or(0.0) / MB_PER_GB,
+        disk_gb: number("disk_space").unwrap_or(0.0),
+        reliability: number("reliability2")
+            .or_else(|| number("reliability"))
+            .unwrap_or(0.0),
         location: value["geolocation"].as_str().unwrap_or("").to_string(),
+        price_per_hour: number("dph_total").filter(|p| *p > 0.0)?,
+        storage_per_gb_month: number("storage_cost").unwrap_or(0.0),
+        download_per_gb: number("inet_down_cost").unwrap_or(0.0),
     })
 }
 
@@ -190,14 +229,55 @@ fn parse_instance(value: &Value) -> Option<Instance> {
             .as_u64()
             .and_then(|p| u16::try_from(p).ok()),
         price_per_hour: value["dph_total"].as_f64().unwrap_or(0.0),
+        started: value["start_date"]
+            .as_f64()
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .map(|t| t as u64),
     })
+}
+
+/// The instance is given as `instance_id`, or as a `source` like `instance-123`.
+fn parse_charge(value: &Value) -> Option<Charge> {
+    let instance = value["instance_id"].as_u64().or_else(|| {
+        value["source"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("instance-"))
+            .and_then(|s| s.parse().ok())
+    })?;
+    Some(Charge {
+        instance,
+        usd: value["amount"]
+            .as_f64()
+            .filter(|a| a.is_finite() && *a >= 0.0)?,
+    })
+}
+
+/// The token of the next page, if it is safe to put in an address.
+fn next_token(answer: &Value) -> Option<String> {
+    answer["next_token"]
+        .as_str()
+        .filter(|t| {
+            !t.is_empty()
+                && t.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_=".contains(c))
+        })
+        .map(str::to_string)
+}
+
+/// GPU names are short words such as `RTX 4090` or `A100 SXM4`.
+pub fn valid_gpu_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || " _-".contains(c))
 }
 
 impl CloudApi for VastClient {
     fn search_offers(&self, filter: &OfferFilter) -> Result<Vec<Offer>> {
         // A "24 GB" card reports slightly less than 24 GiB.
         let min_ram_mb = filter.min_gpu_ram_gb * 1000;
-        let query = json!({
+        let mut query = json!({
             "verified": {"eq": true},
             "datacenter": {"eq": true},
             "rentable": {"eq": true},
@@ -207,8 +287,11 @@ impl CloudApi for VastClient {
             "dph_total": {"lte": filter.max_price_per_hour},
             "order": [["dph_total", "asc"]],
             "type": "on-demand",
-            "limit": 20,
+            "limit": 40,
         });
+        if let Some(name) = &filter.gpu_name {
+            query["gpu_name"] = json!({"eq": name});
+        }
         let answer = self.expect(Method::POST, "/api/v0/bundles/", Some(&query), true)?;
         let mut offers: Vec<Offer> = answer["offers"]
             .as_array()
@@ -219,7 +302,11 @@ impl CloudApi for VastClient {
             // The limits are checked here too, whatever the server filtered.
             .filter(|o| {
                 o.price_per_hour <= filter.max_price_per_hour
-                    && o.gpu_ram_gb * 1024.0 >= f64::from(min_ram_mb)
+                    && o.gpu_ram_gb * MB_PER_GB >= f64::from(min_ram_mb)
+                    && filter
+                        .gpu_name
+                        .as_ref()
+                        .is_none_or(|n| o.gpu_name.eq_ignore_ascii_case(n))
             })
             .collect();
         offers.sort_by(|a, b| a.price_per_hour.total_cmp(&b.price_per_hour));
@@ -258,14 +345,7 @@ impl CloudApi for VastClient {
                 .as_array()
                 .ok_or_else(|| cloud("Vast.ai sent no instance list"))?;
             out.extend(page.iter().filter_map(parse_instance));
-            token = answer["next_token"]
-                .as_str()
-                .filter(|t| {
-                    t.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "-_=".contains(c))
-                })
-                .filter(|t| !t.is_empty())
-                .map(str::to_string);
+            token = next_token(&answer);
             if token.is_none() {
                 return Ok(out);
             }
@@ -281,6 +361,24 @@ impl CloudApi for VastClient {
             true,
         )?;
         Ok(())
+    }
+
+    fn charges(&self, since: u64) -> Result<Vec<Charge>> {
+        let first = format!("{CHARGES_PATH}?charge_type=instance&start_date={since}&limit=100");
+        let mut path = first.clone();
+        let mut out = Vec::new();
+        for _ in 0..MAX_PAGES {
+            let answer = self.expect(Method::GET, &path, None, true)?;
+            let page = answer["results"]
+                .as_array()
+                .ok_or_else(|| cloud("Vast.ai sent no list of charges"))?;
+            out.extend(page.iter().filter_map(parse_charge));
+            match next_token(&answer) {
+                Some(token) => path = format!("{first}&next_token={token}"),
+                None => return Ok(out),
+            }
+        }
+        Err(cloud("the list of charges of Vast.ai does not end"))
     }
 
     fn credit(&self) -> Result<f64> {

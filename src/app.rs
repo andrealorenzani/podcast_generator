@@ -8,6 +8,7 @@
 
 mod cloud;
 mod episodes;
+mod instances;
 mod voices;
 
 use std::path::PathBuf;
@@ -16,8 +17,9 @@ use std::sync::Arc;
 use serde::Serialize;
 use uuid::Uuid;
 
-pub use cloud::{CloudProvider, VastProvider};
+pub use cloud::{CloudProvider, Offers, VastProvider};
 pub use episodes::{EncodeOptions, EpisodeText};
+pub use instances::{Costs, InstanceState, RentedInstance};
 pub use voices::RecordingView;
 
 use crate::actors::{Actor, ActorInput, Actors, Voice};
@@ -103,6 +105,12 @@ impl App {
         let keys = KeyStore::new(parts.keyring, data.key_file());
         let jobs = JobManager::open(data.clone(), parts.system.clone())?;
         let ledger = Ledger::new(data.ledger_file());
+        // Takes that were being recorded when the app last stopped.
+        match crate::recording::recover_takes(&data) {
+            Ok(0) => {}
+            Ok(count) => tracing::info!("recovered {count} interrupted recordings"),
+            Err(error) => tracing::warn!("cannot look for interrupted recordings: {error}"),
+        }
         Ok(Arc::new(App {
             config,
             keys,
@@ -253,7 +261,8 @@ impl App {
             (Kind::Preview, Some(actor)) => self.preview_actor(actor),
             (Kind::SpeedCheck, _) => self.speed_check(),
             (Kind::Training | Kind::CloudRender, _) => Err(refused(
-                "a rented job is started again from its popup, where you confirm the price",
+                "if its machine is still rented, press Reconnect; otherwise start it again from \
+                 its popup, where you confirm the price",
             )),
             _ => Err(Error::NotFound("nothing to resume".into())),
         }

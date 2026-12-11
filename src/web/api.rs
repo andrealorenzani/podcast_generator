@@ -18,13 +18,14 @@ use uuid::Uuid;
 use super::Server;
 use crate::actors::ActorInput;
 use crate::app::App;
+use crate::cost::RentalInput;
 use crate::episode::EpisodeChange;
 use crate::error::{Error, Result};
 use crate::recording::Subject;
 use crate::settings::SettingsChange;
 use crate::store::parse_id;
 use crate::text::{self, Format, Language};
-use crate::training;
+use crate::training::{self, TrainingInput};
 use crate::voices::Consent;
 
 pub(super) struct ApiError(Error);
@@ -132,6 +133,7 @@ pub(super) fn routes() -> Router<Server> {
         .route("/episodes/{id}/lines/{n}/audio", get(line_audio))
         .route("/episodes/{id}/lines/{n}/redo", post(redo))
         .route("/episodes/{id}/export/{kind}", get(export_episode))
+        .route("/episodes/{id}/offers", post(render_offers))
         .route("/episodes/{id}/cloud-quote", post(cloud_quote))
         .route("/cloud-render", post(cloud_render))
         .route("/devices", get(devices))
@@ -143,6 +145,7 @@ pub(super) fn routes() -> Router<Server> {
         .route("/recordings/{id}/{lang}/{sentence}/audio", get(take_audio))
         .route("/training/start", post(start_training))
         .route("/training/{id}/check", get(check_training))
+        .route("/training/{id}/offers", post(training_offers))
         .route("/training/{id}/quote", post(training_quote))
         .route("/training/{id}/candidates", get(candidates))
         .route("/training/{id}/candidates/{checkpoint}/{n}", get(sample))
@@ -154,8 +157,10 @@ pub(super) fn routes() -> Router<Server> {
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/jobs/{id}/resume", post(resume_job))
-        .route("/leftovers", get(leftovers))
-        .route("/leftovers/{id}/destroy", post(destroy_leftover))
+        .route("/instances", get(instances))
+        .route("/instances/{id}/destroy", post(destroy_instance))
+        .route("/catch-up", post(catch_up))
+        .route("/costs", get(costs))
 }
 
 async fn state(State(s): State<Server>) -> Answer {
@@ -365,9 +370,22 @@ async fn export_episode(
     file(&s, Some(name), move |app| app.export_file(episode, &kind)).await
 }
 
-async fn cloud_quote(State(s): State<Server>, Path(episode): Path<String>) -> Answer {
+async fn render_offers(
+    State(s): State<Server>,
+    Path(episode): Path<String>,
+    Json(input): Json<RentalInput>,
+) -> Answer {
     let episode = id(&episode)?;
-    call(&s, move |app| app.cloud_quote(episode)).await
+    call(&s, move |app| app.render_offers(episode, &input)).await
+}
+
+async fn cloud_quote(
+    State(s): State<Server>,
+    Path(episode): Path<String>,
+    Json(input): Json<RentalInput>,
+) -> Answer {
+    let episode = id(&episode)?;
+    call(&s, move |app| app.cloud_quote(episode, &input)).await
 }
 
 #[derive(Deserialize)]
@@ -457,23 +475,49 @@ async fn take_audio(
     file(&s, None, move |app| app.take_audio(set, lang, &sentence)).await
 }
 
-async fn check_training(State(s): State<Server>, Path(voice): Path<String>) -> Answer {
-    let voice = id(&voice)?;
-    call(&s, move |app| training::check(&app.data, voice)).await
+#[derive(Deserialize)]
+struct Languages {
+    /// Comma-separated codes, e.g. `it,en`; both when absent.
+    languages: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct TrialChoice {
-    trial: bool,
+async fn check_training(
+    State(s): State<Server>,
+    Path(voice): Path<String>,
+    Query(query): Query<Languages>,
+) -> Answer {
+    let voice = id(&voice)?;
+    let chosen = query
+        .languages
+        .map(|list| {
+            list.split(',')
+                .map(language)
+                .collect::<std::result::Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    call(&s, move |app| {
+        let languages = training::chosen_languages(chosen.as_deref())?;
+        training::check(&app.data, voice, &languages)
+    })
+    .await
+}
+
+async fn training_offers(
+    State(s): State<Server>,
+    Path(voice): Path<String>,
+    Json(input): Json<TrainingInput>,
+) -> Answer {
+    let voice = id(&voice)?;
+    call(&s, move |app| app.training_offers(voice, &input)).await
 }
 
 async fn training_quote(
     State(s): State<Server>,
     Path(voice): Path<String>,
-    Query(choice): Query<TrialChoice>,
+    Json(input): Json<TrainingInput>,
 ) -> Answer {
     let voice = id(&voice)?;
-    call(&s, move |app| app.training_quote(voice, choice.trial)).await
+    call(&s, move |app| app.training_quote(voice, &input)).await
 }
 
 async fn start_training(State(s): State<Server>, Json(c): Json<Confirmation>) -> Answer {
@@ -567,10 +611,18 @@ async fn resume_job(State(s): State<Server>, Path(job): Path<String>) -> Answer 
     call(&s, move |app| app.resume_job(job)).await
 }
 
-async fn leftovers(State(s): State<Server>) -> Answer {
-    call(&s, |app| app.leftovers()).await
+async fn instances(State(s): State<Server>) -> Answer {
+    call(&s, |app| app.instances()).await
 }
 
-async fn destroy_leftover(State(s): State<Server>, Path(instance): Path<u64>) -> Answer {
-    call(&s, move |app| app.destroy_leftover(instance)).await
+async fn destroy_instance(State(s): State<Server>, Path(instance): Path<u64>) -> Answer {
+    call(&s, move |app| app.destroy_instance(instance)).await
+}
+
+async fn catch_up(State(s): State<Server>) -> Answer {
+    call(&s, |app| app.catch_up()).await
+}
+
+async fn costs(State(s): State<Server>) -> Answer {
+    call(&s, |app| app.costs()).await
 }

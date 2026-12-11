@@ -69,3 +69,11 @@ dialog .message { color: #b3261e; }
 #lines li { margin-bottom: 0.3rem; }
 #lines button { font-size: 0.8rem; margin-left: 0.4rem; }
 #lines .flagged { background: #fff1c2; }
+.banner > div { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; margin-top: 0.3rem; }
+.banner .warning { color: #b3261e; font-weight: 600; }
+.offers { overflow-x: auto; }
+table { border-collapse: collapse; font-size: 0.9rem; }
+td, th { text-align: left; padding: 0.2rem 0.6rem 0.2rem 0; vertical-align: top; }
+#style-progress tr.missing td { color: #b3261e; }
+.rental input[type="number"] { width: 8rem; }
+.costs { font-size: 0.9rem; }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Andrea Lorenzani
 
-//! Everything that involves Vast.ai: credit, prices, rented jobs, leftover machines.
+//! Renting from Vast.ai: credit, offers, quotes and the start of rented jobs.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,15 +10,18 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::App;
+use crate::actors::Voice;
 use crate::cloud_render::{self, CloudRender, MIXED_WARNING};
-use crate::cost::{Purpose, Quote, QuoteRequest};
+use crate::cost::{Purpose, Quote, QuoteRequest, RentalInput, RentalOptions, estimate_total};
+use crate::engine::VoiceSpec;
 use crate::error::{Result, refused};
-use crate::generation::{Manifest, Origin, plan};
+use crate::generation::{LineState, Manifest, Origin, ResolvedVoice, plan};
 use crate::jobs::{Job, Kind, Monitor};
-use crate::rental::{Rental, destroy_and_confirm, leftovers};
+use crate::rental::Rental;
 use crate::secrets::Secret;
-use crate::training::{self, TrainingRun};
-use crate::vast::{BASE_URL, CloudApi, Instance, OfferFilter, VastClient};
+use crate::settings::ModelSize;
+use crate::training::{self, Detail, Done, Plan, TrainingInput, TrainingRun};
+use crate::vast::{BASE_URL, CloudApi, Offer, VastClient};
 
 /// Gives a connection to the cloud provider for a key.
 pub trait CloudProvider: Send + Sync {
@@ -44,11 +47,18 @@ machine is destroyed, but the host may keep a copy.";
 const PREPAID_REMINDER: &str =
     "Vast.ai is prepaid: add only a small credit and keep auto top-up off.";
 
+const KEEP_NOTICE: &str = "You chose to keep the machine after the download: it costs money \
+until you destroy it from the list of rented machines, or until its time limit.";
+const TRIAL_ADVICE: &str = "You have not run the short trial yet. It costs little and checks the \
+whole chain before the long training.";
+
 fn timer_notice(hours: f64) -> String {
     format!(
-        "A timer on the rented machine destroys it after {hours} hours, even if this laptop is off. \
-         It relies on the key Vast.ai gives each machine; this has not yet been confirmed on the \
-         live service, so check your Vast.ai page after an interrupted job."
+        "A timer on the rented machine destroys it after {hours} hours, even if this laptop is off; \
+         results not downloaded by then are lost with it. If a download fails, the machine is \
+         kept and billed until you retry, destroy it, or this timer does. The timer relies on the key Vast.ai gives \
+         each machine; this has not yet been confirmed on the live service, so check your Vast.ai \
+         page after an interrupted job."
     )
 }
 
@@ -58,8 +68,71 @@ pub struct Credit {
     pub reminder: &'static str,
 }
 
+/// An offer with what the whole job would cost on it.
+#[derive(Debug, Serialize)]
+pub struct OfferView {
+    #[serde(flatten)]
+    pub offer: Offer,
+    pub estimated_hours: f64,
+    pub estimated_total: f64,
+}
+
+/// What one detail level of training would mean.
+#[derive(Debug, Serialize)]
+pub struct Preset {
+    pub detail: Detail,
+    pub epochs: u32,
+    pub effect: &'static str,
+    pub hours: f64,
+    /// On the preselected offer.
+    pub cost: Option<f64>,
+}
+
+/// The offers that fit the owner's choices.
+#[derive(Debug, Serialize)]
+pub struct Offers {
+    /// Cheapest first.
+    pub offers: Vec<OfferView>,
+    /// The one used unless the owner picks another.
+    pub selected: Option<u64>,
+    pub rental: RentalOptions,
+    pub estimated_hours: f64,
+    pub model_size: ModelSize,
+    /// Training only.
+    pub plan: Option<Plan>,
+    pub presets: Vec<Preset>,
+    /// `true` once a training has measured how long an epoch takes.
+    pub speed_measured: bool,
+}
+
+/// A job about to be priced.
+struct Request {
+    rental: RentalOptions,
+    hours: f64,
+    model_gb: f64,
+    model_size: ModelSize,
+}
+
+/// The picked offer, or the cheapest one.
+fn pick(offers: &[Offer], rental: &RentalOptions) -> Result<Offer> {
+    match rental.offer_id {
+        Some(id) => offers
+            .iter()
+            .find(|o| o.id == id)
+            .cloned()
+            .ok_or_else(|| refused("that offer is gone: look at the offers again")),
+        None => offers.first().cloned().ok_or_else(|| {
+            refused(format!(
+                "no machine with {} GB of GPU memory is offered under {:.2} USD per hour right \
+                 now: try later, raise the price limit or change your choices",
+                rental.min_gpu_ram_gb, rental.max_price_per_hour
+            ))
+        }),
+    }
+}
+
 impl App {
-    fn cloud_api(&self) -> Result<Box<dyn CloudApi>> {
+    pub(super) fn cloud_api(&self) -> Result<Box<dyn CloudApi>> {
         let key = self
             .keys
             .get()
@@ -74,40 +147,60 @@ impl App {
         })
     }
 
-    /// Searches the cheapest fitting offer and turns it into a quote.
-    fn quote(
+    fn search(&self, rental: &RentalOptions) -> Result<Vec<Offer>> {
+        let mut offers = self.cloud_api()?.search_offers(&rental.filter())?;
+        offers.sort_by(|a, b| a.price_per_hour.total_cmp(&b.price_per_hour));
+        Ok(offers)
+    }
+
+    fn offer_list(&self, request: Request) -> Result<Offers> {
+        let found = self.search(&request.rental)?;
+        let hours = request.hours.min(request.rental.max_hours);
+        let offers: Vec<OfferView> = found
+            .into_iter()
+            .map(|offer| OfferView {
+                estimated_total: estimate_total(
+                    &offer,
+                    hours,
+                    request.rental.disk_gb,
+                    request.model_gb,
+                ),
+                estimated_hours: request.hours,
+                offer,
+            })
+            .collect();
+        Ok(Offers {
+            selected: offers.first().map(|o| o.offer.id),
+            offers,
+            rental: request.rental,
+            estimated_hours: request.hours,
+            model_size: request.model_size,
+            plan: None,
+            presets: Vec::new(),
+            speed_measured: false,
+        })
+    }
+
+    fn issue(
         &self,
         purpose: Purpose,
-        gpu_ram_gb: u32,
-        disk_gb: u32,
-        estimated_hours: f64,
+        request: Request,
+        training: Option<Plan>,
         mut notices: Vec<String>,
     ) -> Result<Quote> {
-        let config = self.config.get();
-        let offers = self.cloud_api()?.search_offers(&OfferFilter {
-            min_gpu_ram_gb: gpu_ram_gb,
-            max_price_per_hour: config.limits.max_price_per_hour,
-            disk_gb,
-        })?;
-        let offer = offers
-            .into_iter()
-            .min_by(|a, b| a.price_per_hour.total_cmp(&b.price_per_hour))
-            .ok_or_else(|| {
-                refused(format!(
-                    "no {gpu_ram_gb} GB machine is offered under {:.2} USD per hour right now: \
-                     try later or raise the limit in Settings",
-                    config.limits.max_price_per_hour
-                ))
-            })?;
+        let offer = pick(&self.search(&request.rental)?, &request.rental)?;
         notices.push(UPLOAD_NOTICE.to_string());
-        notices.push(timer_notice(config.limits.max_hours));
+        notices.push(timer_notice(request.rental.max_hours));
         self.quotes.issue(
             QuoteRequest {
                 purpose,
                 offer,
-                estimated_hours,
-                limits: config.limits,
-                model_size: config.model_size,
+                estimated_hours: request.hours,
+                model_gb: request.model_gb,
+                rental: request.rental,
+                limits: self.config.get().limits,
+                model_size: request.model_size,
+                training,
                 notices,
             },
             self.system.now(),
@@ -122,9 +215,9 @@ impl App {
                 "confirm that you have read this first: {UPLOAD_NOTICE}"
             )));
         }
-        let quote =
-            self.quotes
-                .confirm(quote, &config.limits, config.model_size, self.system.now())?;
+        let quote = self
+            .quotes
+            .confirm(quote, &config.limits, self.system.now())?;
         self.config.update(|c| {
             c.upload_notice_accepted = true;
             Ok(())
@@ -132,15 +225,96 @@ impl App {
         Ok(quote)
     }
 
-    pub fn training_quote(&self, voice: Uuid, trial: bool) -> Result<Quote> {
-        training::allowed(&self.data, voice, trial)?;
-        self.quote(
-            Purpose::Training { voice, trial },
-            training::GPU_RAM_GB,
-            training::REMOTE_DISK_GB,
-            training::estimated_hours(trial),
-            Vec::new(),
-        )
+    /// Checks the recordings and the answers; nothing is offered before both are good.
+    fn training_request(
+        &self,
+        voice: Uuid,
+        input: &TrainingInput,
+    ) -> Result<(Request, Plan, training::CheckReport)> {
+        let config = self.config.get();
+        let (plan, model, rental) = input.resolve(config.model_size, &config.limits)?;
+        let report = training::check(&self.data, voice, &plan.languages)?;
+        training::require_ready(&report)?;
+        let request = Request {
+            hours: self.training_hours(&report, plan.epochs, plan.trial, model),
+            model_gb: training::model_gb(model),
+            model_size: model,
+            rental,
+        };
+        Ok((request, plan, report))
+    }
+
+    fn training_hours(
+        &self,
+        report: &training::CheckReport,
+        epochs: u32,
+        trial: bool,
+        model: ModelSize,
+    ) -> f64 {
+        // A trial goes through a handful of clips only.
+        let share = if trial {
+            (12.0 / report.clips.max(1) as f64).min(1.0)
+        } else {
+            1.0
+        };
+        let speed = self
+            .config
+            .get()
+            .training_hours_per_epoch
+            .unwrap_or(training::ASSUMED_HOURS_PER_EPOCH);
+        training::estimated_hours(epochs, report.minutes / 60.0 * share, speed, model)
+    }
+
+    /// The offers for these training choices, and what each detail level would take.
+    pub fn training_offers(&self, voice: Uuid, input: &TrainingInput) -> Result<Offers> {
+        let (request, plan, report) = self.training_request(voice, input)?;
+        let disk = request.rental.disk_gb;
+        let model_gb = request.model_gb;
+        let max_hours = request.rental.max_hours;
+        let model = request.model_size;
+        let mut offers = self.offer_list(request)?;
+        let selected = offers.offers.first().map(|o| o.offer.clone());
+        offers.presets = Detail::ALL
+            .into_iter()
+            .map(|detail| {
+                let hours = self.training_hours(&report, detail.epochs(), false, model);
+                Preset {
+                    detail,
+                    epochs: detail.epochs(),
+                    effect: detail.effect(),
+                    hours,
+                    cost: selected
+                        .as_ref()
+                        .map(|o| estimate_total(o, hours.min(max_hours), disk, model_gb)),
+                }
+            })
+            .collect();
+        offers.speed_measured = self.config.get().training_hours_per_epoch.is_some();
+        offers.plan = Some(plan);
+        Ok(offers)
+    }
+
+    pub fn training_quote(&self, voice: Uuid, input: &TrainingInput) -> Result<Quote> {
+        let (request, plan, report) = self.training_request(voice, input)?;
+        let mut notices = Vec::new();
+        if !plan.trial && !report.trial_passed {
+            notices.push(TRIAL_ADVICE.to_string());
+        }
+        if !plan.destroy_after_download {
+            notices.push(KEEP_NOTICE.to_string());
+        }
+        if request.hours > request.rental.max_hours {
+            notices.push(format!(
+                "The training is estimated at {:.1} hours, more than your maximum run time: it \
+                 would be cut off. Raise the maximum or choose less detail.",
+                request.hours
+            ));
+        }
+        let purpose = Purpose::Training {
+            voice,
+            trial: plan.trial,
+        };
+        self.issue(purpose, request, Some(plan), notices)
     }
 
     pub fn start_training(
@@ -165,17 +339,29 @@ impl App {
             Some(voice),
             title,
             Box::new(move |job| {
-                TrainingRun {
+                let done = TrainingRun {
                     data: &app.data,
                     rental: app.rental(api.as_ref()),
                     engines: app.engines.as_ref(),
                 }
-                .run(&quote, voice, trial, job.id, job)
+                .run(&quote, voice, job.id, job)?;
+                app.remember_speed(done)
             }),
         )
     }
 
-    fn rental<'a>(&'a self, api: &'a dyn CloudApi) -> Rental<'a> {
+    /// Keeps the measured speed for the next estimate.
+    pub(super) fn remember_speed(&self, done: Done) -> Result<String> {
+        if let Some(measured) = done.hours_per_epoch {
+            self.config.update(|c| {
+                c.training_hours_per_epoch = Some(measured);
+                Ok(())
+            })?;
+        }
+        Ok(done.message)
+    }
+
+    pub(super) fn rental<'a>(&'a self, api: &'a dyn CloudApi) -> Rental<'a> {
         Rental {
             api,
             shells: self.shells.as_ref(),
@@ -186,10 +372,7 @@ impl App {
     }
 
     /// The manifest the episode would be rendered with now.
-    fn cloud_plan(
-        &self,
-        episode: Uuid,
-    ) -> Result<(Manifest, Vec<crate::generation::ResolvedVoice>, String)> {
+    fn cloud_plan(&self, episode: Uuid) -> Result<(Manifest, Vec<ResolvedVoice>, String)> {
         let (meta, segments) = self.script(episode)?;
         let names: Vec<&str> = segments.iter().map(|s| s.actor.as_str()).collect();
         let voices = self.resolve_voices(&names, meta.language, None)?;
@@ -205,8 +388,29 @@ impl App {
         Ok((manifest, voices, meta.title))
     }
 
-    pub fn cloud_quote(&self, episode: Uuid) -> Result<Quote> {
-        let (manifest, _, _) = self.cloud_plan(episode)?;
+    /// The model size the voices were made with: a rented machine cannot change it.
+    fn voices_model(&self, voices: &[ResolvedVoice]) -> Result<ModelSize> {
+        let actors = self.config.get().actors;
+        for voice in voices {
+            let model = match actors.get(voice.actor_id).map(|a| &a.voice) {
+                Ok(Voice::Model { voice_id }) => {
+                    crate::voices::load(&self.data, *voice_id)?.base_model
+                }
+                _ => match &voice.spec {
+                    VoiceSpec::Cloned { model, .. } => model.clone(),
+                    _ => continue,
+                },
+            };
+            // One large voice is enough to need the large machine.
+            if model != ModelSize::Small.base_model() {
+                return Ok(ModelSize::Large);
+            }
+        }
+        Ok(ModelSize::Small)
+    }
+
+    fn render_request(&self, episode: Uuid, input: &RentalInput) -> Result<(Request, Vec<String>)> {
+        let (manifest, voices, _) = self.cloud_plan(episode)?;
         if manifest.pending() == 0 {
             return Err(refused(
                 "every line is already generated: there is nothing to rent",
@@ -215,23 +419,34 @@ impl App {
         let characters: usize = manifest
             .lines
             .iter()
-            .filter(|l| l.state == crate::generation::LineState::Pending)
+            .filter(|l| l.state == LineState::Pending)
             .map(|l| l.text.chars().count())
             .sum();
-        let model = self.config.get().model_size;
-        let hours = cloud_render::estimated_hours(characters as f64 / 14.0, model);
+        let model = self.voices_model(&voices)?;
+        let rental = input.resolve(cloud_render::needs(model), &self.config.get().limits)?;
         let notices = if manifest.done_by(Origin::Local) > 0 {
             vec![MIXED_WARNING.to_string()]
         } else {
             Vec::new()
         };
-        self.quote(
-            Purpose::Render { episode },
-            cloud_render::gpu_ram_gb(model),
-            cloud_render::REMOTE_DISK_GB,
-            hours,
-            notices,
-        )
+        let request = Request {
+            hours: cloud_render::estimated_hours(characters as f64 / 14.0, model),
+            model_gb: cloud_render::model_gb(model),
+            model_size: model,
+            rental,
+        };
+        Ok((request, notices))
+    }
+
+    /// The offers for rendering this episode with these choices.
+    pub fn render_offers(&self, episode: Uuid, input: &RentalInput) -> Result<Offers> {
+        let (request, _) = self.render_request(episode, input)?;
+        self.offer_list(request)
+    }
+
+    pub fn cloud_quote(&self, episode: Uuid, input: &RentalInput) -> Result<Quote> {
+        let (request, notices) = self.render_request(episode, input)?;
+        self.issue(Purpose::Render { episode }, request, None, notices)
     }
 
     pub fn cloud_encode(
@@ -259,6 +474,7 @@ impl App {
                 let (mut manifest, voices, title) = app.cloud_plan(episode)?;
                 CloudRender {
                     rental: app.rental(api.as_ref()),
+                    episode_id: episode,
                     episode: &app.data.episode(episode),
                     work: &app.data.job_work(job.id),
                     title: &title,
@@ -266,34 +482,5 @@ impl App {
                 .run(&quote, &mut manifest, &voices, job.id, job)
             }),
         )
-    }
-
-    fn instances_in_use(&self) -> Vec<u64> {
-        self.jobs
-            .list()
-            .into_iter()
-            .filter(|j| j.state.is_active())
-            .filter_map(|j| j.instance_id)
-            .collect()
-    }
-
-    /// Machines left over from earlier runs. Without a key there can be none.
-    pub fn leftovers(&self) -> Result<Vec<Instance>> {
-        if self.keys.get().is_none() {
-            return Ok(Vec::new());
-        }
-        leftovers(self.cloud_api()?.as_ref(), &self.instances_in_use())
-    }
-
-    pub fn destroy_leftover(&self, instance: u64) -> Result<()> {
-        let api = self.cloud_api()?;
-        if !leftovers(api.as_ref(), &self.instances_in_use())?
-            .iter()
-            .any(|i| i.id == instance)
-        {
-            return Err(refused("this is not a leftover machine of this app"));
-        }
-        destroy_and_confirm(api.as_ref(), instance, self.timing)?;
-        self.ledger.settle_instance(instance)
     }
 }

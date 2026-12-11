@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Andrea Lorenzani
 
-//! The Vast.ai API key: system keyring, or a file readable only by the owner.
+//! The Vast.ai API key: system keyring, or a file readable only by the owner. The key
+//! is never written inside a project folder, so it cannot end up in a repository.
 
 use std::fmt;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 
-use crate::error::{Result, invalid};
+use crate::error::{Result, invalid, refused};
 use crate::store::write_atomic;
 
 /// A value that never appears in logs: `Debug` is redacted and there is no `Display`.
@@ -42,6 +43,22 @@ impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Secret([redacted])")
     }
+}
+
+/// The project folder (one with a `.git` entry) that holds `path`, if any.
+pub fn inside_project(path: &Path) -> Option<PathBuf> {
+    // Links are followed as far as the path exists.
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let real = path
+        .ancestors()
+        .find_map(|a| {
+            let found = a.canonicalize().ok()?;
+            Some(found.join(path.strip_prefix(a).ok()?))
+        })
+        .unwrap_or(path);
+    real.ancestors()
+        .find(|a| a.join(".git").exists())
+        .map(Path::to_path_buf)
 }
 
 /// A system keyring. Errors mean "not usable here" and lead to the file fallback.
@@ -114,6 +131,13 @@ impl KeyStore {
             }
             Ok(KeyLocation::Keyring)
         } else {
+            if let Some(project) = inside_project(&self.file) {
+                return Err(refused(format!(
+                    "the key is not saved: the data folder is inside the project {}. Start the \
+                     app with --data-dir and a folder outside it.",
+                    project.display()
+                )));
+            }
             write_atomic(&self.file, value.as_bytes())?;
             Ok(KeyLocation::File)
         }
@@ -196,6 +220,31 @@ mod tests {
         assert!(store.set("two words").is_err());
         assert!(store.set("").is_err());
         store.delete().unwrap();
+        assert!(!file.exists());
+    }
+
+    // covers: REQ-093
+    #[test]
+    fn the_key_is_never_written_inside_a_project_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        fs::create_dir_all(project.join(".git")).unwrap();
+        let file = project.join("some/data/vast.key");
+        assert_eq!(
+            inside_project(&file).unwrap(),
+            project.canonicalize().unwrap()
+        );
+        assert!(inside_project(&tmp.path().join("data/vast.key")).is_none());
+        let store = KeyStore::new(Box::new(FakeKeyring::broken()), file.clone());
+        let error = store.set("abc123").unwrap_err().to_string();
+        assert!(
+            error.contains("--data-dir") && !error.contains("abc123"),
+            "{error}"
+        );
+        assert!(!file.exists());
+        // The system keyring is not a file of the project.
+        let keyring = KeyStore::new(Box::new(FakeKeyring::working()), file.clone());
+        assert_eq!(keyring.set("abc123").unwrap(), KeyLocation::Keyring);
         assert!(!file.exists());
     }
 }

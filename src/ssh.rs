@@ -5,7 +5,7 @@
 //! a key made for one job and its own known-hosts file.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::error::{Error, Result, invalid};
 use crate::store::{create_private_dir, set_mode};
@@ -37,7 +37,7 @@ pub fn validate_host(host: &str) -> Result<()> {
 }
 
 /// Remote paths are written by the app and stay simple.
-fn validate_remote_path(path: &str) -> Result<()> {
+pub fn validate_remote_path(path: &str) -> Result<()> {
     let ok = path.starts_with('/')
         && !path.contains("..")
         && path
@@ -104,12 +104,13 @@ impl Target {
         Ok(args)
     }
 
-    pub fn download_args(&self, remote: &str, local: &Path) -> Result<Vec<String>> {
-        let mut args = self.options("-P")?;
-        args.extend(["-r".into(), "-q".into(), "--".into()]);
-        args.push(self.remote(remote)?);
-        args.push(local.to_string_lossy().into_owned());
-        Ok(args)
+    /// Prints a remote file from byte `offset` to its end, to continue a download.
+    pub fn fetch_args(&self, remote: &str, offset: u64) -> Result<Vec<String>> {
+        validate_remote_path(remote)?;
+        self.ssh_args(&format!(
+            "tail -c +{} -- {remote}",
+            offset.saturating_add(1)
+        ))
     }
 }
 
@@ -118,7 +119,9 @@ pub trait RemoteShell {
     /// Runs a fixed command there and returns what it prints.
     fn run(&self, command: &str) -> Result<String>;
     fn upload(&self, local: &Path, remote: &str) -> Result<()>;
-    fn download(&self, remote: &str, local: &Path) -> Result<()>;
+    /// Appends to `into` the bytes of the remote file from `offset` on. What arrived
+    /// before an error stays in `into`.
+    fn fetch(&self, remote: &str, offset: u64, into: &Path) -> Result<()>;
 }
 
 pub trait ShellProvider: Send + Sync {
@@ -145,12 +148,16 @@ impl Default for OpenSsh {
     }
 }
 
-fn run_program(program: &Path, args: &[String]) -> Result<String> {
+/// Runs a program, sending what it prints to `output`.
+fn run_program_to(program: &Path, args: &[String], output: Stdio) -> Result<Vec<u8>> {
     let name = program.file_name().unwrap_or_default().to_string_lossy();
     let output = Command::new(program)
         .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(std::process::Child::wait_with_output)
         .map_err(|e| Error::Cloud(format!("cannot run {name} (is OpenSSH installed?): {e}")))?;
     if !output.status.success() {
         let detail: String = String::from_utf8_lossy(&output.stderr)
@@ -160,7 +167,12 @@ fn run_program(program: &Path, args: &[String]) -> Result<String> {
             .collect();
         return Err(Error::Cloud(format!("{name} failed: {detail}")));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(output.stdout)
+}
+
+fn run_program(program: &Path, args: &[String]) -> Result<String> {
+    let printed = run_program_to(program, args, Stdio::piped())?;
+    Ok(String::from_utf8_lossy(&printed).into_owned())
 }
 
 struct Connection {
@@ -175,12 +187,16 @@ impl RemoteShell for Connection {
     fn upload(&self, local: &Path, remote: &str) -> Result<()> {
         run_program(&self.programs.scp, &self.target.upload_args(local, remote)?).map(drop)
     }
-    fn download(&self, remote: &str, local: &Path) -> Result<()> {
-        run_program(
-            &self.programs.scp,
-            &self.target.download_args(remote, local)?,
-        )
-        .map(drop)
+    fn fetch(&self, remote: &str, offset: u64, into: &Path) -> Result<()> {
+        let args = self.target.fetch_args(remote, offset)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.append(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        run_program_to(&self.programs.ssh, &args, options.open(into)?.into()).map(drop)
     }
 }
 
@@ -245,10 +261,10 @@ mod tests {
             .upload_args(Path::new("/tmp/x"), "/workspace/job")
             .unwrap();
         assert_eq!(up.last().unwrap(), "root@[::1]:/workspace/job");
-        let down = target("h")
-            .download_args("/workspace/job/out", Path::new("/tmp/o"))
-            .unwrap();
-        assert_eq!(down.last().unwrap(), "/tmp/o");
+        // A download continues from the bytes already received.
+        let fetch = target("h").fetch_args("/workspace/job/out/x", 10).unwrap();
+        assert_eq!(fetch.last().unwrap(), "tail -c +11 -- /workspace/job/out/x");
+        assert!(target("h").fetch_args("/a;b", 0).is_err());
         for bad in ["relative", "/a/../b", "/a;b", "/a b", "/$(x)"] {
             assert!(
                 target("h").upload_args(Path::new("x"), bad).is_err(),
@@ -274,7 +290,16 @@ mod tests {
                 .contains("root@host nvidia-smi")
         );
         shell.upload(Path::new("/tmp/a"), "/workspace/a").unwrap();
-        shell.download("/workspace/a", Path::new("/tmp/a")).unwrap();
+        // What the program prints is added to the file.
+        let tmp = tempfile::tempdir().unwrap();
+        let part = tmp.path().join("part");
+        std::fs::write(&part, "had ").unwrap();
+        shell.fetch("/workspace/a", 4, &part).unwrap();
+        let text = std::fs::read_to_string(&part).unwrap();
+        assert!(
+            text.starts_with("had ") && text.contains("tail -c +5 -- /workspace/a"),
+            "{text}"
+        );
         let failing = OpenSsh {
             ssh: "/bin/false".into(),
             scp: "/no/such/scp".into(),

@@ -82,6 +82,14 @@ pub struct Job {
     pub cost_usd: Option<f64>,
     pub instance_id: Option<u64>,
     pub created: u64,
+    /// When the rented machine last sent news.
+    #[serde(default)]
+    pub activity_at: Option<u64>,
+    /// The cost shown before renting, and what Vast.ai billed.
+    #[serde(default)]
+    pub estimate_usd: Option<f64>,
+    #[serde(default)]
+    pub billed_usd: Option<f64>,
 }
 
 /// What a running task reports to.
@@ -91,6 +99,8 @@ pub trait Monitor {
     fn is_cancelled(&self) -> bool;
     fn set_cost(&self, _usd: f64) {}
     fn set_instance(&self, _id: Option<u64>) {}
+    fn set_activity(&self, _at: u64) {}
+    fn set_amounts(&self, _estimate: f64, _billed: Option<f64>) {}
 
     fn check_cancelled(&self) -> Result<()> {
         if self.is_cancelled() {
@@ -148,6 +158,16 @@ impl Monitor for JobHandle {
     }
     fn set_instance(&self, id: Option<u64>) {
         self.manager.change(self.id, |job| job.instance_id = id);
+    }
+    fn set_activity(&self, at: u64) {
+        self.manager
+            .change(self.id, |job| job.activity_at = Some(at));
+    }
+    fn set_amounts(&self, estimate: f64, billed: Option<f64>) {
+        self.manager.change(self.id, |job| {
+            job.estimate_usd = Some(estimate);
+            job.billed_usd = billed;
+        });
     }
 }
 
@@ -219,6 +239,9 @@ impl JobManager {
             cost_usd: None,
             instance_id: None,
             created: self.system.now(),
+            activity_at: None,
+            estimate_usd: None,
+            billed_usd: None,
         };
         let mut inner = self.lock();
         if inner
@@ -228,18 +251,49 @@ impl JobManager {
         {
             return Err(refused("this job is already queued or running"));
         }
+        self.enqueue(&mut inner, job.clone(), work);
+        Ok(job)
+    }
+
+    fn enqueue(self: &Arc<Self>, inner: &mut Inner, job: Job, work: Work) {
+        let (id, queue) = (job.id, job.kind.queue());
         self.save(&job);
-        inner.jobs.insert(job.id, job.clone());
-        inner
-            .cancel
-            .insert(job.id, Arc::new(AtomicBool::new(false)));
+        inner.jobs.insert(id, job);
+        inner.cancel.insert(id, Arc::new(AtomicBool::new(false)));
         inner
             .waiting
-            .entry(kind.queue())
+            .entry(queue)
             .or_default()
-            .push_back((job.id, work));
-        self.start_next(&mut inner, kind.queue());
+            .push_back((id, work));
+        self.start_next(inner, queue);
+    }
+
+    /// Puts an ended job back in its queue, to carry on what it was doing.
+    pub fn revive(self: &Arc<Self>, id: Uuid, work: Work) -> Result<Job> {
+        let mut inner = self.lock();
+        let mut job = inner
+            .jobs
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound("no such job".into()))?;
+        if job.state.is_active() {
+            return Err(refused("this job is already queued or running"));
+        }
+        job.state = State::Queued;
+        job.stage = "reconnecting".into();
+        job.message = String::new();
+        job.activity_at = None;
+        self.enqueue(&mut inner, job.clone(), work);
         Ok(job)
+    }
+
+    /// Replaces the message of an ended job.
+    pub fn explain(&self, id: Uuid, message: &str) {
+        self.change(id, |job| {
+            if !job.state.is_active() {
+                job.message = message.to_string();
+            }
+        });
     }
 
     fn start_next(self: &Arc<Self>, inner: &mut Inner, queue: Queue) {

@@ -30,6 +30,8 @@ pub struct RecordingView {
 pub struct SentenceView {
     pub id: String,
     pub text: String,
+    /// The emotional style to read it in.
+    pub style: &'static str,
     /// The newest take of this sentence.
     pub take: Option<Take>,
 }
@@ -70,25 +72,22 @@ impl App {
                 take: takes.iter().find(|t| t.sentence == s.id).cloned(),
                 id: s.id,
                 text: s.text,
+                style: s.style,
             })
             .collect())
     }
 
     pub fn start_recording(&self, device: &str, channel: u16, subject: Subject) -> Result<()> {
         recording::load_set(&self.data, subject.set)?;
+        // The take is written to disk while it is recorded.
+        self.require_disk()?;
         self.recorder
-            .start(self.capture.clone(), device, channel, subject)
+            .start(&self.data, self.capture.clone(), device, channel, subject)
     }
 
     pub fn stop_recording(&self) -> Result<Take> {
-        let (subject, audio) = self.recorder.stop()?;
-        recording::save_take(
-            &self.data,
-            subject.set,
-            subject.language,
-            &subject.sentence,
-            &audio,
-        )
+        let (subject, path) = self.recorder.stop()?;
+        recording::finish_take(&self.data, &subject, &path)
     }
 
     pub fn take_audio(&self, set: Uuid, language: Language, sentence: &str) -> Result<PathBuf> {

@@ -13,10 +13,14 @@ use uuid::Uuid;
 use crate::error::{Result, invalid, refused};
 use crate::settings::ModelSize;
 use crate::store::{read_json_or_default, write_json};
-use crate::vast::Offer;
+use crate::training::Plan;
+use crate::vast::{Charge, Offer, OfferFilter, valid_gpu_name};
 
 /// How long a quote can be confirmed.
 pub const QUOTE_SECONDS: u64 = 600;
+const HOURS_PER_MONTH: f64 = 730.0;
+const MAX_DISK_GB: u32 = 2000;
+const MAX_GPU_RAM_GB: u32 = 200;
 
 /// The owner's limits; the defaults are editable in Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -54,6 +58,103 @@ impl Limits {
     }
 }
 
+/// What the owner may choose about a rented machine; anything left out takes the
+/// default.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct RentalInput {
+    pub gpu_name: Option<String>,
+    pub min_gpu_ram_gb: Option<u32>,
+    pub disk_gb: Option<u32>,
+    pub max_price_per_hour: Option<f64>,
+    pub max_hours: Option<f64>,
+    /// The offer picked from the list; without it the cheapest one is taken.
+    pub offer_id: Option<u64>,
+}
+
+/// The complete choice about a rented machine.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RentalOptions {
+    pub gpu_name: Option<String>,
+    pub min_gpu_ram_gb: u32,
+    pub disk_gb: u32,
+    pub max_price_per_hour: f64,
+    pub max_hours: f64,
+    pub offer_id: Option<u64>,
+}
+
+/// What a kind of job needs from a machine.
+#[derive(Debug, Clone, Copy)]
+pub struct Needs {
+    pub gpu_ram_gb: u32,
+    /// The owner cannot ask for less than this.
+    pub min_gpu_ram_gb: u32,
+    pub disk_gb: u32,
+    pub min_disk_gb: u32,
+}
+
+impl RentalInput {
+    pub fn resolve(&self, needs: Needs, limits: &Limits) -> Result<RentalOptions> {
+        let options = RentalOptions {
+            gpu_name: self
+                .gpu_name
+                .as_ref()
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty()),
+            min_gpu_ram_gb: self.min_gpu_ram_gb.unwrap_or(needs.gpu_ram_gb),
+            disk_gb: self.disk_gb.unwrap_or(needs.disk_gb),
+            max_price_per_hour: self.max_price_per_hour.unwrap_or(limits.max_price_per_hour),
+            max_hours: self.max_hours.unwrap_or(limits.max_hours),
+            offer_id: self.offer_id,
+        };
+        if options
+            .gpu_name
+            .as_ref()
+            .is_some_and(|n| !valid_gpu_name(n))
+        {
+            return Err(invalid("write the GPU model like RTX 3090"));
+        }
+        if !(needs.min_gpu_ram_gb..=MAX_GPU_RAM_GB).contains(&options.min_gpu_ram_gb) {
+            return Err(invalid(format!(
+                "the GPU memory must be from {} to {MAX_GPU_RAM_GB} GB",
+                needs.min_gpu_ram_gb
+            )));
+        }
+        if !(needs.min_disk_gb..=MAX_DISK_GB).contains(&options.disk_gb) {
+            return Err(invalid(format!(
+                "the disk must be from {} to {MAX_DISK_GB} GB",
+                needs.min_disk_gb
+            )));
+        }
+        Limits {
+            max_price_per_hour: options.max_price_per_hour,
+            max_hours: options.max_hours,
+            spending_limit: limits.spending_limit,
+        }
+        .validate()?;
+        Ok(options)
+    }
+}
+
+impl RentalOptions {
+    pub fn filter(&self) -> OfferFilter {
+        OfferFilter {
+            min_gpu_ram_gb: self.min_gpu_ram_gb,
+            max_price_per_hour: self.max_price_per_hour,
+            disk_gb: self.disk_gb,
+            gpu_name: self.gpu_name.clone(),
+        }
+    }
+}
+
+/// Estimated total of a rental: the time of the machine, its disk for that time, and
+/// the download of the speech models.
+pub fn estimate_total(offer: &Offer, hours: f64, disk_gb: u32, model_gb: f64) -> f64 {
+    offer.price_per_hour * hours
+        + offer.storage_per_gb_month * f64::from(disk_gb) * hours / HOURS_PER_MONTH
+        + offer.download_per_gb * model_gb
+}
+
 /// What a rental is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -69,17 +170,20 @@ pub struct Quote {
     pub purpose: Purpose,
     pub offer: Offer,
     pub max_hours: f64,
+    pub disk_gb: u32,
     pub estimated_hours: f64,
     pub estimated_cost: f64,
-    /// Price per hour times the time limit.
+    /// The cost if the machine runs until the time limit.
     pub worst_case_cost: f64,
     pub expires_at: u64,
     /// Warnings the owner must see before confirming.
     pub notices: Vec<String>,
+    /// The Settings the quote was made with.
     #[serde(skip)]
     pub limits: Limits,
-    #[serde(skip)]
     pub model_size: ModelSize,
+    /// The training choices, for a training quote.
+    pub training: Option<Plan>,
 }
 
 /// Quotes waiting for confirmation.
@@ -91,9 +195,13 @@ pub struct QuoteBook {
 pub struct QuoteRequest {
     pub purpose: Purpose,
     pub offer: Offer,
+    pub rental: RentalOptions,
     pub estimated_hours: f64,
+    /// Size of the speech models the machine downloads.
+    pub model_gb: f64,
     pub limits: Limits,
     pub model_size: ModelSize,
+    pub training: Option<Plan>,
     pub notices: Vec<String>,
 }
 
@@ -102,15 +210,19 @@ impl QuoteBook {
         let QuoteRequest {
             purpose,
             offer,
+            rental,
             estimated_hours,
+            model_gb,
             limits,
             model_size,
+            training,
             notices,
         } = request;
-        if offer.price_per_hour > limits.max_price_per_hour {
+        if offer.price_per_hour > rental.max_price_per_hour {
             return Err(refused("this offer costs more than your price limit"));
         }
-        let worst_case_cost = offer.price_per_hour * limits.max_hours;
+        let total = |hours| estimate_total(&offer, hours, rental.disk_gb, model_gb);
+        let worst_case_cost = total(rental.max_hours);
         if worst_case_cost > limits.spending_limit {
             return Err(refused(format!(
                 "this rental could cost {worst_case_cost:.2} USD, more than your spending limit of \
@@ -121,15 +233,17 @@ impl QuoteBook {
         let quote = Quote {
             id: Uuid::new_v4(),
             purpose,
-            estimated_cost: offer.price_per_hour * estimated_hours.min(limits.max_hours),
+            estimated_cost: total(estimated_hours.min(rental.max_hours)),
             offer,
-            max_hours: limits.max_hours,
+            max_hours: rental.max_hours,
+            disk_gb: rental.disk_gb,
             estimated_hours,
             worst_case_cost,
             expires_at: now + QUOTE_SECONDS,
             notices,
             limits,
             model_size,
+            training,
         };
         let mut quotes = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
         quotes.retain(|_, q| q.expires_at >= now);
@@ -138,14 +252,8 @@ impl QuoteBook {
     }
 
     /// The owner's confirmation. A quote works once, before it expires, and only while
-    /// the settings it was made with are unchanged.
-    pub fn confirm(
-        &self,
-        id: Uuid,
-        limits: &Limits,
-        model_size: ModelSize,
-        now: u64,
-    ) -> Result<Quote> {
+    /// the limits in Settings are those it was made with.
+    pub fn confirm(&self, id: Uuid, limits: &Limits, now: u64) -> Result<Quote> {
         let mut quotes = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
         let quote = quotes
             .remove(&id)
@@ -153,7 +261,7 @@ impl QuoteBook {
         if now > quote.expires_at {
             return Err(refused("this price has expired: ask for it again"));
         }
-        if quote.limits != *limits || quote.model_size != model_size {
+        if quote.limits != *limits {
             return Err(refused(
                 "the settings have changed: ask for the price again",
             ));
@@ -167,8 +275,34 @@ pub struct Entry {
     pub job: Uuid,
     /// Worst case, held until the machine is confirmed destroyed.
     pub reserved: f64,
+    /// Computed here from the price and the time: still an estimate.
     pub spent: Option<f64>,
     pub instance: Option<u64>,
+    /// What was shown before renting.
+    #[serde(default)]
+    pub estimate: f64,
+    /// What Vast.ai says it billed.
+    #[serde(default)]
+    pub billed: Option<f64>,
+    #[serde(default)]
+    pub started: u64,
+    #[serde(default)]
+    pub title: String,
+}
+
+impl Entry {
+    pub fn new(job: Uuid, reserved: f64) -> Self {
+        Entry {
+            job,
+            reserved,
+            spent: None,
+            instance: None,
+            estimate: 0.0,
+            billed: None,
+            started: 0,
+            title: String::new(),
+        }
+    }
 }
 
 /// The record of what rentals cost, in `ledger.json`.
@@ -198,25 +332,36 @@ impl Ledger {
     }
 
     /// Holds the worst-case cost of a new rental, refusing it over the limit.
-    pub fn reserve(&self, job: Uuid, amount: f64, limit: f64) -> Result<()> {
+    pub fn reserve(&self, new: Entry, limit: f64) -> Result<()> {
         self.change(|entries| {
             let open: f64 = entries
                 .iter()
                 .filter(|e| e.spent.is_none())
                 .map(|e| e.reserved)
                 .sum();
-            if open + amount > limit + 1e-9 {
+            if open + new.reserved > limit + 1e-9 {
                 return Err(refused(format!(
                     "the spending limit of {limit:.2} USD would be exceeded: {open:.2} USD is held \
                      by machines not yet confirmed destroyed"
                 )));
             }
-            entries.push(Entry {
-                job,
-                reserved: amount,
-                spent: None,
-                instance: None,
-            });
+            entries.push(new);
+            Ok(())
+        })
+    }
+
+    /// Stores what the provider billed, summed per instance.
+    pub fn set_billed(&self, charges: &[Charge]) -> Result<()> {
+        let mut sums: HashMap<u64, f64> = HashMap::new();
+        for charge in charges {
+            *sums.entry(charge.instance).or_default() += charge.usd;
+        }
+        self.change(|entries| {
+            for entry in entries.iter_mut() {
+                if let Some(sum) = entry.instance.and_then(|i| sums.get(&i)) {
+                    entry.billed = Some(*sum);
+                }
+            }
             Ok(())
         })
     }
@@ -263,15 +408,25 @@ mod tests {
     use super::*;
     use crate::testkit::offer;
 
+    const NEEDS: Needs = Needs {
+        gpu_ram_gb: 24,
+        min_gpu_ram_gb: 16,
+        disk_gb: 80,
+        min_disk_gb: 40,
+    };
+
     fn request(price: f64, limits: Limits) -> QuoteRequest {
         QuoteRequest {
             purpose: Purpose::Render {
                 episode: Uuid::new_v4(),
             },
             offer: offer(1, price),
+            rental: RentalInput::default().resolve(NEEDS, &limits).unwrap(),
             estimated_hours: 2.0,
+            model_gb: 10.0,
             limits,
             model_size: ModelSize::Large,
+            training: None,
             notices: vec![],
         }
     }
@@ -303,14 +458,73 @@ mod tests {
         }
     }
 
+    // covers: REQ-095
+    #[test]
+    fn every_choice_about_the_machine_has_a_default_and_bounds() {
+        let limits = Limits::default();
+        let default = RentalInput::default().resolve(NEEDS, &limits).unwrap();
+        assert_eq!((default.min_gpu_ram_gb, default.disk_gb), (24, 80));
+        assert_eq!((default.max_price_per_hour, default.max_hours), (0.60, 6.0));
+        let chosen = RentalInput {
+            gpu_name: Some(" RTX 4090 ".into()),
+            min_gpu_ram_gb: Some(48),
+            disk_gb: Some(120),
+            max_price_per_hour: Some(1.5),
+            max_hours: Some(2.0),
+            offer_id: Some(7),
+        }
+        .resolve(NEEDS, &limits)
+        .unwrap();
+        assert_eq!(chosen.gpu_name.as_deref(), Some("RTX 4090"));
+        assert_eq!(
+            (chosen.filter().min_gpu_ram_gb, chosen.filter().disk_gb),
+            (48, 120)
+        );
+        assert_eq!((chosen.max_price_per_hour, chosen.offer_id), (1.5, Some(7)));
+        let empty = RentalInput {
+            gpu_name: Some("  ".into()),
+            ..Default::default()
+        };
+        assert!(empty.resolve(NEEDS, &limits).unwrap().gpu_name.is_none());
+        for bad in [
+            RentalInput {
+                gpu_name: Some("$(x)".into()),
+                ..Default::default()
+            },
+            RentalInput {
+                min_gpu_ram_gb: Some(8),
+                ..Default::default()
+            },
+            RentalInput {
+                disk_gb: Some(10),
+                ..Default::default()
+            },
+            RentalInput {
+                max_hours: Some(-1.0),
+                ..Default::default()
+            },
+        ] {
+            assert!(bad.resolve(NEEDS, &limits).is_err());
+        }
+    }
+
+    // covers: REQ-091, REQ-094
+    #[test]
+    fn the_estimate_includes_time_disk_and_download() {
+        let offer = offer(1, 0.5);
+        let total = estimate_total(&offer, 73.0, 100, 10.0);
+        // 73 h at 0.5, a tenth of a month of 100 GB at 0.15, 10 GB at 0.002.
+        assert!((total - (36.5 + 1.5 + 0.02)).abs() < 1e-9, "{total}");
+    }
+
     // covers: REQ-010, REQ-011
     #[test]
     fn a_quote_shows_costs_and_respects_the_limits() {
         let book = QuoteBook::default();
         let limits = Limits::default();
         let quote = book.issue(request(0.5, limits), 100).unwrap();
-        assert!((quote.estimated_cost - 1.0).abs() < 1e-9);
-        assert!((quote.worst_case_cost - 3.0).abs() < 1e-9);
+        assert!((quote.estimated_cost - estimate_total(&quote.offer, 2.0, 80, 10.0)).abs() < 1e-9);
+        assert!((quote.worst_case_cost - estimate_total(&quote.offer, 6.0, 80, 10.0)).abs() < 1e-9);
         assert_eq!(quote.expires_at, 700);
         assert!(book.issue(request(0.61, limits), 100).is_err());
         let tight = Limits {
@@ -325,19 +539,18 @@ mod tests {
         );
     }
 
-    // covers: REQ-010
+    // covers: REQ-010, REQ-090
     #[test]
     fn a_quote_is_confirmed_once_in_time_with_unchanged_settings() {
         let book = QuoteBook::default();
         let limits = Limits::default();
-        let confirm = |id, limits: &Limits, size, now| book.confirm(id, limits, size, now);
-        assert!(confirm(Uuid::new_v4(), &limits, ModelSize::Large, 0).is_err());
+        assert!(book.confirm(Uuid::new_v4(), &limits, 0).is_err());
         let quote = book.issue(request(0.5, limits), 100).unwrap();
-        confirm(quote.id, &limits, ModelSize::Large, 700).unwrap();
-        assert!(confirm(quote.id, &limits, ModelSize::Large, 700).is_err());
+        book.confirm(quote.id, &limits, 700).unwrap();
+        assert!(book.confirm(quote.id, &limits, 700).is_err());
         let late = book.issue(request(0.5, limits), 100).unwrap();
         assert!(
-            confirm(late.id, &limits, ModelSize::Large, 701)
+            book.confirm(late.id, &limits, 701)
                 .unwrap_err()
                 .to_string()
                 .contains("expired")
@@ -347,27 +560,38 @@ mod tests {
             max_hours: 5.0,
             ..limits
         };
-        assert!(confirm(changed.id, &other, ModelSize::Large, 101).is_err());
-        let model = book.issue(request(0.5, limits), 100).unwrap();
-        assert!(confirm(model.id, &limits, ModelSize::Small, 101).is_err());
+        assert!(book.confirm(changed.id, &other, 101).is_err());
     }
 
-    // covers: REQ-011
+    // covers: REQ-011, REQ-094
     #[test]
-    fn the_ledger_blocks_new_rentals_over_the_spending_limit() {
+    fn the_ledger_blocks_new_rentals_over_the_limit_and_keeps_what_was_billed() {
         let tmp = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(tmp.path().join("ledger.json"));
         let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        ledger.reserve(a, 3.0, 5.0).unwrap();
+        ledger.reserve(Entry::new(a, 3.0), 5.0).unwrap();
         ledger.attach(a, 42).unwrap();
         // The first machine is still open: 3 + 3 > 5.
-        assert!(ledger.reserve(b, 3.0, 5.0).is_err());
+        assert!(ledger.reserve(Entry::new(b, 3.0), 5.0).is_err());
         ledger.settle(a, 1.2).unwrap();
-        ledger.reserve(b, 3.0, 5.0).unwrap();
+        ledger.reserve(Entry::new(b, 3.0), 5.0).unwrap();
         ledger.attach(b, 43).unwrap();
         ledger.settle_instance(43).unwrap();
-        ledger.reserve(c, 5.0, 5.0).unwrap();
+        ledger.reserve(Entry::new(c, 5.0), 5.0).unwrap();
         let spent: Vec<Option<f64>> = ledger.entries().unwrap().iter().map(|e| e.spent).collect();
         assert_eq!(spent, vec![Some(1.2), Some(3.0), None]);
+        // The billed amount is only there once the provider has said it.
+        assert!(ledger.entries().unwrap().iter().all(|e| e.billed.is_none()));
+        let charge = |usd| Charge { instance: 42, usd };
+        ledger.set_billed(&[charge(1.0), charge(0.5)]).unwrap();
+        let billed: Vec<Option<f64>> = ledger.entries().unwrap().iter().map(|e| e.billed).collect();
+        assert_eq!(billed, vec![Some(1.5), None, None]);
+        // A ledger written by version 0.1 is still read.
+        std::fs::write(
+            tmp.path().join("ledger.json"),
+            format!(r#"[{{"job":"{a}","reserved":1.0,"spent":0.5,"instance":1}}]"#),
+        )
+        .unwrap();
+        assert_eq!(ledger.entries().unwrap()[0].estimate, 0.0);
     }
 }

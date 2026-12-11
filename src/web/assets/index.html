@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body>
-  <div id="leftovers" class="banner" hidden></div>
+  <div id="instances" class="banner" hidden></div>
   <div id="window">
     <main>
       <nav id="actor-bar" aria-label="Actors"></nav>
@@ -78,6 +78,10 @@
       <p class="hint">Vast.ai is prepaid: add only a small credit and keep auto top-up off.</p>
     </section>
     <section>
+      <h3>What the rented machines cost</h3>
+      <div id="settings-costs" class="costs"></div>
+    </section>
+    <section>
       <h3>Cost limits</h3>
       <label>Maximum price per hour (USD) <input id="limit-price" type="number" step="0.05" min="0.01"></label>
       <label>Maximum run time (hours) <input id="limit-hours" type="number" step="0.5" min="0.5"></label>
@@ -139,7 +143,14 @@
         <label>Channel <select id="channel"></select></label>
       </div>
       <p id="record-progress"></p>
+      <details id="styles">
+        <summary>Minutes per style, and what is still missing</summary>
+        <p class="hint">There is no maximum: every extra sentence helps the training.</p>
+        <table id="style-progress"></table>
+      </details>
+      <label>Style to read <select id="record-style"></select></label>
       <p id="sentence-number" class="hint"></p>
+      <p><strong id="style-name"></strong> <span id="style-direction" class="hint"></span></p>
       <p id="sentence"></p>
       <meter id="level" min="-60" max="0" low="-18" high="-6" optimum="-9" value="-60"></meter>
       <div class="row">
@@ -153,13 +164,51 @@
     </section>
 
     <section data-panel="send" hidden>
-      <button id="check" type="button">Check the recordings</button>
-      <div id="check-result"></div>
+      <fieldset id="training-form">
+        <legend>The training</legend>
+        <label>How detailed
+          <select id="train-detail">
+            <option value="quick">Quick (3 passes)</option>
+            <option value="standard" selected>Standard (6 passes)</option>
+            <option value="detailed">Detailed (10 passes)</option>
+            <option value="maximum">Maximum (15 passes)</option>
+          </select>
+        </label>
+        <p class="hint">More passes can sound closer to your voice, and take longer and cost more. The time and price of each are listed with the offers.</p>
+        <label><input type="checkbox" name="train-language" value="it" checked> Italian</label>
+        <label><input type="checkbox" name="train-language" value="en" checked> English</label>
+        <p class="hint">Only the chosen languages are uploaded and trained. Fewer recordings mean a shorter, cheaper training.</p>
+        <label><input type="checkbox" id="train-trial"> Only a short trial (a few clips, one pass)</label>
+        <p class="hint">A trial costs little and checks the whole chain, up to the voice speaking on this laptop. It does not give a voice to keep.</p>
+        <label>Checkpoints to compare by ear <input id="train-checkpoints" type="number" min="1" max="5" placeholder="2"></label>
+        <p class="hint">From 1 to 5. More give you more to choose from and a longer download.</p>
+        <label>Speech model
+          <select id="train-model">
+            <option value="">As in Settings</option>
+            <option value="1.7B">1.7B (better, needs more time)</option>
+            <option value="0.6B">0.6B (faster and cheaper)</option>
+          </select>
+        </label>
+        <p class="hint">The voice keeps this size: it cannot be changed after the training.</p>
+        <label><input type="checkbox" id="train-destroy" checked> Destroy the machine as soon as the model is downloaded</label>
+        <p class="hint">If you untick this, it keeps costing money until you destroy it.</p>
+        <details>
+          <summary>Advanced</summary>
+          <label>Batch size <input id="train-batch" type="number" min="1" max="8" placeholder="2"></label>
+          <p class="hint">Clips learned together. Larger is a little faster and needs more GPU memory.</p>
+          <label>Learning rate <input id="train-rate" type="number" step="any" min="0.0000001" max="0.0001" placeholder="0.000002"></label>
+          <p class="hint">How much each step changes the model. Keep the default unless you know why.</p>
+        </details>
+      </fieldset>
+      <fieldset id="training-rental" class="rental"><legend>The rented machine</legend></fieldset>
       <div class="row">
-        <button id="quote-trial" type="button">Price of a short trial</button>
-        <button id="quote-full" type="button">Price of the full training</button>
+        <button id="check" type="button">Check the recordings</button>
+        <button id="training-offers-show" type="button" class="primary">Show offers and cost</button>
       </div>
+      <div id="check-result"></div>
+      <div id="training-offers" class="offers"></div>
       <div id="training-quote" class="quote"></div>
+      <div id="training-costs" class="costs"></div>
     </section>
 
     <section data-panel="progress" hidden>
@@ -189,8 +238,14 @@
       <label><input type="radio" name="where" value="local" checked> <strong>Encode on this laptop</strong> <span id="local-estimate"></span></label>
       <label><input type="radio" name="where" value="cloud"> <strong>Send to Vast.ai</strong> <span id="cloud-estimate"></span></label>
     </fieldset>
+    <div id="cloud-choices" hidden>
+      <fieldset id="render-rental" class="rental"><legend>The rented machine</legend></fieldset>
+      <p class="hint">The speech model is the one your voices were made with.</p>
+    </div>
     <button id="encode" type="button" class="primary">Start</button>
+    <div id="render-offers" class="offers"></div>
     <div id="cloud-quote" class="quote"></div>
+    <div id="encoding-costs" class="costs"></div>
     <div id="encoding-jobs" class="jobs"></div>
     <p id="downloads"></p>
     <ol id="lines"></ol>

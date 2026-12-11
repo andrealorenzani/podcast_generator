@@ -42,7 +42,8 @@ Speed is measured on the owner's laptop only. Tests check the ratio arithmetic a
 - Audio: clip checks on generated signals (silence, clipping, long clip, short clip, noise floor); loudness of a known signal; join with pauses keeps script order.
 - Jobs: resume after a simulated crash at each clip; interrupted job marking; one job per kind.
 - Cost: quote expiry, changed quote, limit refusals, spending ledger, reservation release.
-- Vast.ai client: a fake HTTP server implements the endpoints used (search, create, list, destroy); tests cover destroy retry, destroy-on-error paths, leftover listing and the refusal to create without a confirmed quote. The fake server never leaves the machine.
+- Vast.ai client: a fake HTTP server implements the endpoints used (offers, create, list with labels, destroy, charges); tests cover destroy retry, destroy-on-error paths and the kept machine after a failed download, leftover listing and the refusal to create without a confirmed quote. The fake server never leaves the machine.
+- 0.2.0: takes survive a simulated crash (no finalise) with the length repaired; readiness per style and language; download cut and resumed at the byte offset; checksum mismatch retried then failed; catch-up with a running, a finished and an orphan instance (the orphan is never destroyed without confirmation); idle after 15 minutes without a status change (fake clock); quote refused after its TTL; the key refused inside a git project.
 - Training and cloud: the `RemoteShell` fake returns scripted status files; checksum mismatch stops the job; the trial-run gate (REQ-037) is enforced.
 - Engine: `FakeEngine` produces tones with known length; the process protocol is tested with a stub worker that answers JSON lines.
 - No test rents a machine, downloads a model or calls the real Vast.ai service. A live create-and-destroy check is not part of the suite; it is a manual procedure for the owner with approval (REQ-010 and plan section 6).
@@ -56,4 +57,5 @@ Speed is measured on the owner's laptop only. Tests check the ratio arithmetic a
 
 ## MSRV
 
-- The project follows the latest stable Rust (workflow rule). `rust-version` in `Cargo.toml` is set to the highest minimum of the chosen crates (1.95 in 0.1.0, accepted by the owner above the 1.89 of `notify-rust`), so that an older toolchain fails clearly.
+- The project follows the latest stable Rust (owner's request, 0.2.0). At release, `rust-version` in `Cargo.toml` is set to the stable toolchain that runs the release gate (1.100 expected for 0.2.0, to be re-checked with `rustup` on that day), so an older toolchain fails clearly. Crates with a lower minimum do not raise the value.
+- Before each release: `rustup update stable`, `cargo update`, then the full gate; a failing update is fixed or pinned in `Cargo.lock` with a note.

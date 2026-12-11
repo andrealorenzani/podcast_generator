@@ -15,6 +15,7 @@ fn filter() -> OfferFilter {
         min_gpu_ram_gb: 24,
         max_price_per_hour: 0.6,
         disk_gb: 60,
+        gpu_name: None,
     }
 }
 
@@ -43,6 +44,49 @@ fn offers_over_the_price_or_too_small_are_not_listed() {
     assert_eq!(query["dph_total"]["lte"], 0.6);
 }
 
+// covers: REQ-091, REQ-095
+#[test]
+fn offers_carry_everything_the_owner_compares() {
+    let server = FakeVastServer::start();
+    let client = client(&server, "good-key");
+    let offer = client.search_offers(&filter()).unwrap().remove(0);
+    assert_eq!(offer.gpu_name, "RTX 3090");
+    assert!((offer.gpu_ram_gb - 24_564.0 / 1024.0).abs() < 1e-9);
+    assert_eq!((offer.cpu_ram_gb, offer.disk_gb), (64.0, 500.0));
+    assert_eq!((offer.reliability, offer.location.as_str()), (0.995, "IT"));
+    assert_eq!(
+        (offer.storage_per_gb_month, offer.download_per_gb),
+        (0.15, 0.002)
+    );
+    // The GPU model can be chosen.
+    let only = OfferFilter {
+        gpu_name: Some("RTX 4090".into()),
+        ..filter()
+    };
+    assert!(client.search_offers(&only).unwrap().is_empty());
+    assert_eq!(
+        server.last_body("/api/v0/bundles/")["gpu_name"]["eq"],
+        "RTX 4090"
+    );
+    assert!(valid_gpu_name("A100 SXM4"));
+    assert!(!valid_gpu_name("x\"; drop") && !valid_gpu_name(""));
+}
+
+// covers: REQ-094
+#[test]
+fn what_vast_billed_is_read_page_by_page() {
+    let server = FakeVastServer::start();
+    let client = client(&server, "good-key");
+    server.add_charge(7, 0.25);
+    server.add_charge(8, 1.5);
+    server.add_charge(7, 0.10);
+    let charges = client.charges(1_800_000_000).unwrap();
+    assert_eq!(charges.len(), 3);
+    assert_eq!((charges[1].instance, charges[1].usd), (8, 1.5));
+    // The fake server sends one charge per page.
+    assert_eq!(server.requests(CHARGES_PATH), 3);
+}
+
 // covers: REQ-012, REQ-014
 #[test]
 fn create_list_and_destroy() {
@@ -55,6 +99,7 @@ fn create_list_and_destroy() {
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].label, "voice-podcast-x");
     assert_eq!(listed[0].ssh_port, Some(2222));
+    assert_eq!(listed[0].started, Some(1_800_000_000));
     client.destroy_instance(first).unwrap();
     client.destroy_instance(second).unwrap();
     client.destroy_instance(second).unwrap();

@@ -7,7 +7,7 @@ installs and runs for speech. The design is in [architecture.md](architecture.md
 
 ## Build and run
 
-Needs a recent stable Rust (1.95 or newer) and, on Linux, the ALSA development files
+Needs Rust 1.100 or newer (the current stable) and, on Linux, the ALSA development files
 (`sudo apt-get install libasound2-dev`). Using the app also needs `ssh`, `scp` and
 `ssh-keygen` for rented machines, and about 35 GB of free disk for the speech software.
 
@@ -20,6 +20,8 @@ cargo build --release
 The data (recordings, voices, episodes, settings) is in `voice-podcast/` inside the
 user's data folder (`~/.local/share` on Linux). Installing the speech software from
 Settings works on Linux x86_64 and macOS on Apple silicon; not yet on Windows.
+The app refuses a data folder inside a project folder (one with `.git`), so recordings
+and the Vast.ai key cannot end up in a repository.
 
 ## Test
 
@@ -31,7 +33,9 @@ cargo clippy --all-targets -- -D warnings
 No test rents a machine, spends money, downloads a model or needs a sound card: the
 outside world is replaced by fakes (`src/testkit.rs`), including a fake Vast.ai server
 on the loopback address. Two tests need `python3` and `sh`. Each test names the
-requirement it checks in a `// covers: REQ-NNN` comment.
+requirement it checks in a `// covers: REQ-NNN` comment. `tests/secret_scan.rs` fails
+if anything in the project looks like a key. Tests are built with `opt-level = 2`
+(they process half an hour of audio), so the first build takes longer.
 
 Not covered by tests, and to be tried on real hardware: the speech models themselves,
 the Python training and rendering scripts, the live Vast.ai service, a real sound card.
@@ -43,7 +47,8 @@ the Python training and rendering scripts, the live Vast.ai service, a real soun
 - Input from the user, the network or an archive never causes a panic: it becomes an
   `Error` with a message that says what to do.
 - Files are written atomically and readable only by the owner.
-- The API key is held in a type that prints as redacted and is never logged.
+- The API key is held in a type that prints as redacted and is never logged. It is
+  stored in the system keyring, or in a private file of the data folder.
 - `src/main.rs` only calls the library.
 
 ## Python and web files

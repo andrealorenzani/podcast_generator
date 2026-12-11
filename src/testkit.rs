@@ -403,6 +403,25 @@ pub fn recorded_set(data: &DataDir, count: usize) -> RecordingSet {
     set
 }
 
+/// A recording that is enough to train in Italian: two minutes of every style and
+/// thirty in all, in as few and as small clips as that allows.
+pub fn ready_set(data: &DataDir) -> RecordingSet {
+    let set = recording::create_set(data, "Andrea", true, None, 1).unwrap();
+    let audio = speech(14.9, 0.35, 4_000);
+    let all = recording::scripts::sentences(Language::It);
+    for style in recording::scripts::styles() {
+        let count = if style.id == recording::scripts::NEUTRAL {
+            32
+        } else {
+            9
+        };
+        for sentence in all.iter().filter(|s| s.style == style.id).take(count) {
+            recording::save_take(data, set.id, Language::It, &sentence.id, &audio).unwrap();
+        }
+    }
+    set
+}
+
 /// Handles to the fakes inside an application under test.
 pub struct Fakes {
     pub system: Arc<FakeSystem>,

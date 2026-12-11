@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Andrea Lorenzani
 
 use super::*;
-use crate::cost::{Ledger, Limits, Purpose, QuoteBook, QuoteRequest};
+use crate::cost::{Ledger, Limits, Purpose, QuoteBook, QuoteRequest, RentalInput};
 use crate::generation::{plan, render_pending};
 use crate::rental::Timing;
 use crate::store::{DataDir, read_json};
@@ -90,15 +90,19 @@ impl World {
 
     fn render(&self, manifest: &mut Manifest, monitor: &TestMonitor) -> Result<String> {
         let ledger = Ledger::new(self.data.ledger_file());
+        let limits = Limits::default();
         let quote = QuoteBook::default().issue(
             QuoteRequest {
                 purpose: Purpose::Render {
                     episode: Uuid::new_v4(),
                 },
                 offer: offer(10, 0.3),
+                rental: RentalInput::default().resolve(needs(ModelSize::Large), &limits)?,
                 estimated_hours: 0.5,
-                limits: Limits::default(),
+                model_gb: model_gb(ModelSize::Large),
+                limits,
                 model_size: ModelSize::Large,
+                training: None,
                 notices: vec![],
             },
             0,
@@ -114,6 +118,7 @@ impl World {
                     destroy_attempts: 2,
                 },
             },
+            episode_id: Uuid::new_v4(),
             episode: &self.folder(),
             work: &self.data.root().join("work"),
             title: "Show",
@@ -215,11 +220,21 @@ fn an_undesigned_voice_cannot_be_sent() {
     assert!(read_json::<Value>(&world.data.root().join("b/job.json")).is_err());
 }
 
-// covers: REQ-084
+// covers: REQ-084, REQ-095
 #[test]
 fn the_estimate_grows_with_the_audio_and_depends_on_the_model() {
     let hour = estimated_hours(3600.0, ModelSize::Large);
     assert!(hour > estimated_hours(60.0, ModelSize::Large));
     assert!(estimated_hours(3600.0, ModelSize::Small) < hour);
     assert!(gpu_ram_gb(ModelSize::Large) > gpu_ram_gb(ModelSize::Small));
+    // The memory the model needs cannot be lowered by the owner.
+    let too_small = RentalInput {
+        min_gpu_ram_gb: Some(gpu_ram_gb(ModelSize::Large) - 1),
+        ..Default::default()
+    };
+    assert!(
+        too_small
+            .resolve(needs(ModelSize::Large), &Limits::default())
+            .is_err()
+    );
 }

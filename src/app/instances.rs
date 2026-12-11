@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Andrea Lorenzani
+
+//! The machines that are rented now: catching up with the jobs of an earlier run,
+//! noticing the ones that waste money, destroying them, and what everything cost.
+
+use std::sync::Arc;
+
+use serde::Serialize;
+use uuid::Uuid;
+
+use super::App;
+use crate::cloud_render::CloudRender;
+use crate::cost::Entry;
+use crate::error::{Error, Result, refused};
+use crate::generation::Manifest;
+use crate::jobs::{Job, Monitor};
+use crate::rental::{Record, Task, destroy_and_confirm, ours, record};
+use crate::training::TrainingRun;
+use crate::vast::{Charge, Instance};
+
+/// A working machine that sends no news for this long is considered idle.
+const IDLE_SECONDS: u64 = 15 * 60;
+/// How many rentals the cost list shows.
+const SHOWN_RENTALS: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstanceState {
+    /// A job of this app is using it.
+    Working,
+    /// It costs money and does nothing.
+    Idle,
+}
+
+/// A rented machine as shown to the owner.
+#[derive(Debug, Serialize)]
+pub struct RentedInstance {
+    pub id: u64,
+    pub status: String,
+    pub price_per_hour: f64,
+    /// Estimate: price per hour times the time it has existed.
+    pub cost_so_far: f64,
+    /// What Vast.ai says it billed, once it says.
+    pub billed: Option<f64>,
+    pub state: InstanceState,
+    pub reason: &'static str,
+    pub job: Option<Uuid>,
+    pub title: Option<String>,
+    /// Until its own timer destroys it.
+    pub minutes_left: Option<u64>,
+    /// Its job can be taken up again.
+    pub can_reconnect: bool,
+}
+
+/// What the rentals cost.
+#[derive(Debug, Serialize)]
+pub struct Costs {
+    /// Newest first.
+    pub rentals: Vec<Entry>,
+    /// Sum of the amounts computed here from price and time.
+    pub total_estimated: f64,
+    /// Sum of what Vast.ai says it billed; `None` while it has said nothing.
+    pub total_billed: Option<f64>,
+    /// Billed where known, estimated otherwise.
+    pub total: f64,
+    /// Why there is no billed amount, if there is none.
+    pub note: Option<String>,
+}
+
+fn billed(charges: &[Charge], instance: u64) -> Option<f64> {
+    let mine: Vec<f64> = charges
+        .iter()
+        .filter(|c| c.instance == instance)
+        .map(|c| c.usd)
+        .collect();
+    (!mine.is_empty()).then(|| mine.iter().sum())
+}
+
+fn belongs_to(record: &Record, instance: &Instance) -> bool {
+    record.instance == Some(instance.id) || record.label() == instance.label
+}
+
+impl App {
+    /// Every machine this app has rented that still exists. Without a key there can be
+    /// none that the app is able to see.
+    pub fn instances(&self) -> Result<Vec<RentedInstance>> {
+        if self.keys.get().is_none() {
+            return Ok(Vec::new());
+        }
+        let api = self.cloud_api()?;
+        let found = ours(api.as_ref())?;
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        let records = record::all(&self.data)?;
+        let jobs = self.jobs.list();
+        let entries = self.ledger.entries()?;
+        let since = entries.iter().map(|e| e.started).min().unwrap_or(0);
+        // The bill is extra information: the list must show without it.
+        let charges = api.charges(since).unwrap_or_default();
+        let now = self.system.now();
+        Ok(found
+            .into_iter()
+            .map(|instance| {
+                let record = records.iter().find(|r| belongs_to(r, &instance));
+                let job = jobs
+                    .iter()
+                    .find(|j| instance.label == format!("{}{}", crate::rental::LABEL_PREFIX, j.id));
+                let started = instance.started.or(record.map(|r| r.started));
+                let hours = started.map_or(0.0, |s| now.saturating_sub(s) as f64 / 3600.0);
+                let active = job.filter(|j| j.state.is_active());
+                let (state, reason) = match (active, record) {
+                    (Some(job), _)
+                        if job
+                            .activity_at
+                            .is_some_and(|at| now.saturating_sub(at) >= IDLE_SECONDS) =>
+                    {
+                        (
+                            InstanceState::Idle,
+                            "its job has had no news from it for 15 minutes",
+                        )
+                    }
+                    (Some(_), _) => (InstanceState::Working, "a job is using it"),
+                    (None, Some(r)) if r.finished => (
+                        InstanceState::Idle,
+                        "its results are already on this computer",
+                    ),
+                    (None, Some(r)) if r.uploaded => (
+                        InstanceState::Idle,
+                        "its job is not being followed: reconnect to fetch the results, which \
+                         are lost if you destroy it",
+                    ),
+                    _ => (InstanceState::Idle, "no job of this app is using it"),
+                };
+                RentedInstance {
+                    cost_so_far: hours * instance.price_per_hour,
+                    billed: billed(&charges, instance.id),
+                    state,
+                    reason,
+                    job: job.map(|j| j.id),
+                    title: job.map(|j| j.title.clone()),
+                    minutes_left: record.map(|r| {
+                        let end = r.started + (r.max_hours * 3600.0) as u64;
+                        end.saturating_sub(now) / 60
+                    }),
+                    can_reconnect: active.is_none()
+                        && record.is_some_and(|r| r.uploaded && !r.finished),
+                    id: instance.id,
+                    status: instance.status,
+                    price_per_hour: instance.price_per_hour,
+                }
+            })
+            .collect())
+    }
+
+    /// Destroys a machine the owner chose in the list. A working one is stopped from its
+    /// job instead.
+    pub fn destroy_instance(&self, id: u64) -> Result<()> {
+        let listed = self.instances()?;
+        let instance = listed
+            .iter()
+            .find(|i| i.id == id)
+            .ok_or_else(|| refused("this is not a rented machine of this app"))?;
+        if instance.state == InstanceState::Working {
+            return Err(refused(
+                "this machine is working: use Stop and destroy on its job",
+            ));
+        }
+        if let Some(job) = instance.job
+            && self.jobs.get(job)?.state.is_active()
+        {
+            // It may end by itself between the two calls.
+            let _ = self.jobs.cancel(job);
+        }
+        let api = self.cloud_api()?;
+        destroy_and_confirm(api.as_ref(), id, self.timing)?;
+        let record = record::all(&self.data)?
+            .into_iter()
+            .find(|r| r.instance == Some(id) || Some(r.job) == instance.job);
+        match record {
+            Some(record) => {
+                let cost = record.hours(self.system.now()) * record.price_per_hour;
+                self.ledger.settle(record.job, cost)?;
+                Record::remove(&self.data.job_work(record.job));
+                self.jobs
+                    .explain(record.job, "The rented machine was destroyed.");
+            }
+            None => self.ledger.settle_instance(id)?,
+        }
+        Ok(())
+    }
+
+    /// Looks for the rentals of an earlier run: follows again the jobs whose machine is
+    /// still there, and closes the ones whose machine is gone. Returns the jobs taken up.
+    /// No machine is destroyed here.
+    pub fn catch_up(self: &Arc<Self>) -> Result<Vec<Job>> {
+        if self.keys.get().is_none() {
+            return Ok(Vec::new());
+        }
+        let records: Vec<Record> = record::all(&self.data)?
+            .into_iter()
+            .filter(|r| !self.jobs.get(r.job).is_ok_and(|j| j.state.is_active()))
+            .collect();
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let instances = self.cloud_api()?.list_instances()?;
+        let mut taken_up = Vec::new();
+        for mut record in records {
+            let folder = self.data.job_work(record.job);
+            let Some(instance) = instances.iter().find(|i| belongs_to(&record, i)) else {
+                // Destroyed by its timer, by hand, or never created.
+                let cost = if record.instance.is_some() {
+                    record.hours(self.system.now()) * record.price_per_hour
+                } else {
+                    0.0
+                };
+                self.ledger.settle(record.job, cost)?;
+                Record::remove(&folder);
+                if !record.finished {
+                    self.jobs.explain(
+                        record.job,
+                        "The rented machine no longer exists (time limit reached, or destroyed \
+                         elsewhere). Nothing more is being paid for it; start the job again.",
+                    );
+                }
+                continue;
+            };
+            if record.instance.is_none() {
+                record.instance = Some(instance.id);
+                record.save(&folder)?;
+                self.ledger.attach(record.job, instance.id)?;
+            }
+            if record.finished {
+                continue;
+            }
+            if !record.uploaded {
+                self.jobs.explain(
+                    record.job,
+                    "The app was closed before the upload finished. Destroy the machine from the \
+                     list of rented machines and start again.",
+                );
+                continue;
+            }
+            match self.take_up(&record) {
+                Ok(job) => taken_up.push(job),
+                // Another request has just taken it up.
+                Err(Error::Refused(_)) => {}
+                Err(error) => tracing::warn!("cannot take up a rented job: {error}"),
+            }
+        }
+        Ok(taken_up)
+    }
+
+    fn take_up(self: &Arc<Self>, record: &Record) -> Result<Job> {
+        let api = self.cloud_api()?;
+        let app = self.clone();
+        let record = record.clone();
+        match record.task.clone() {
+            Task::Training(_) => self.jobs.revive(
+                record.job,
+                Box::new(move |job| {
+                    job.log("the app was restarted: following the training again");
+                    let done = TrainingRun {
+                        data: &app.data,
+                        rental: app.rental(api.as_ref()),
+                        engines: app.engines.as_ref(),
+                    }
+                    .resume(record, job)?;
+                    app.remember_speed(done)
+                }),
+            ),
+            Task::Render { episode, title } => self.jobs.revive(
+                record.job,
+                Box::new(move |job| {
+                    job.log("the app was restarted: following the encoding again");
+                    let folder = app.data.episode(episode);
+                    let mut manifest = Manifest::load(&folder)?
+                        .ok_or_else(|| Error::NotFound("the episode no longer exists".into()))?;
+                    CloudRender {
+                        rental: app.rental(api.as_ref()),
+                        episode_id: episode,
+                        episode: &folder,
+                        work: &app.data.job_work(record.job),
+                        title: &title,
+                    }
+                    .resume(record, &mut manifest, job)
+                }),
+            ),
+        }
+    }
+
+    /// What the rentals cost, asking Vast.ai for its bill when there is a key.
+    pub fn costs(&self) -> Result<Costs> {
+        let mut note = None;
+        let entries = self.ledger.entries()?;
+        if self.keys.get().is_some() && !entries.is_empty() {
+            let since = entries.iter().map(|e| e.started).min().unwrap_or(0);
+            match self.cloud_api()?.charges(since) {
+                Ok(charges) => self.ledger.set_billed(&charges)?,
+                Err(error) => {
+                    note = Some(format!(
+                        "Vast.ai did not give the billed amounts, so these are estimates ({error})."
+                    ));
+                }
+            }
+        }
+        let mut rentals = self.ledger.entries()?;
+        let spent = |e: &Entry| e.spent.unwrap_or(0.0);
+        let total_estimated = rentals.iter().map(spent).sum();
+        let total = rentals
+            .iter()
+            .map(|e| e.billed.unwrap_or_else(|| spent(e)))
+            .sum();
+        let known: Vec<f64> = rentals.iter().filter_map(|e| e.billed).collect();
+        let total_billed = (!known.is_empty()).then(|| known.iter().sum());
+        rentals.reverse();
+        rentals.truncate(SHOWN_RENTALS);
+        Ok(Costs {
+            rentals,
+            total_estimated,
+            total_billed,
+            total,
+            note,
+        })
+    }
+}

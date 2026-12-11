@@ -54,6 +54,7 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 - **Licence rule:** every shipped model and library must allow commercial use; the licence of the third-party C runtime for local generation is not verified and is an open question (see the roadmap).
 - **Disclosure:** exports carry a note that the voices are synthetic (REQ-079); the legal rules of podcast platforms and of the EU artificial-intelligence regulation are the owner's responsibility and are not checked by the app.
 - **Cost defaults (assumption):** maximum price 0.60 USD per hour, maximum run time 6 hours, spending limit 5 USD per job; all editable in Settings.
+- **Version 0.2.0 (implemented, tested with a fake Vast.ai server only; owner's request):** an emotional recording script with takes written to disk; training and podcast cloud rendering on Vast.ai with every option selectable before the rental and the real cost read from Vast.ai; training questions before each rental; catch-up after the app is closed; idle machines flagged; the key kept off the project. The model size is chosen only at training; cloud rendering uses the voice's own size. Emotions are recorded as training material; per-line emotion control is not in 0.2.0 and a later version may add it. See REQ-085..095 in [business-voices.md](business-voices.md) and [business-cloud.md](business-cloud.md).
 
 ## Out of scope for 0.1.0
 
@@ -83,6 +84,8 @@ Acceptance that tests cannot check: the voice sounds like the owner and natural 
 - Local speed is unknown until measured on the owner's laptop.
 - Vast.ai behaviour (instance timer, key scopes, host names) is to be confirmed against the live service.
 - Live rentals are not exercised by automated tests.
+- Planned 0.2.0: a training result is lost if its machine is destroyed before the owner downloads it; a machine whose download fails is kept and keeps billing until the owner retries or destroys it, or until the run-time limit ends it; the app warns before that moment.
+- Planned 0.2.0: no per-line emotion control in the editor; the emotions shape the voice only through the training takes.
 
 ## Sub-documents
 

@@ -3,16 +3,29 @@
 
 //! The life of a rented machine, shared by training and cloud rendering.
 //!
-//! Whatever happens after the instance is created (success, error, cancel, time limit,
-//! even a panic), it is destroyed and the app confirms that it is gone.
+//! Once the instance is created it is destroyed, and the app confirms that it is gone,
+//! after success, error, cancel, the time limit, even a panic. Two exceptions: the
+//! owner chose to keep it after the download, or the remote job finished and its
+//! results could not be brought here. Then the machine stays, billed, until the owner
+//! retries, destroys it, or its time limit.
+//!
+//! The rental is written to disk ([`record`]), so that [`Rental::resume`] can follow
+//! the job again and fetch its results, after a failed download or after the app was
+//! closed. A resumed rental that cannot reach the machine keeps it too.
 
+pub mod record;
+pub mod transfer;
+
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::cost::{Ledger, Quote};
+pub use record::{Record, Task};
+
+use crate::cost::{Entry, Ledger, Quote};
 use crate::error::{Error, Result, failed, invalid};
 use crate::jobs::Monitor;
 use crate::ssh::{RemoteShell, ShellProvider, Target, validate_host};
@@ -88,12 +101,12 @@ pub fn destroy_and_confirm(api: &dyn CloudApi, id: u64, timing: Timing) -> Resul
     )))
 }
 
-/// Instances created by this app that no running job is using.
-pub fn leftovers(api: &dyn CloudApi, in_use: &[u64]) -> Result<Vec<Instance>> {
+/// The instances of the account that this app created.
+pub fn ours(api: &dyn CloudApi) -> Result<Vec<Instance>> {
     Ok(api
         .list_instances()?
         .into_iter()
-        .filter(|i| i.label.starts_with(LABEL_PREFIX) && !in_use.contains(&i.id))
+        .filter(|i| i.label.starts_with(LABEL_PREFIX))
         .collect())
 }
 
@@ -127,57 +140,100 @@ pub struct RemoteStatus {
     pub misreads: Vec<String>,
 }
 
+/// What became of the remote job, which decides whether the machine may be destroyed
+/// after an error.
+#[derive(Default)]
+struct Outlook {
+    /// The machine cannot give any result any more.
+    lost: Cell<bool>,
+    /// The job finished: its results are on the machine.
+    results_ready: Cell<bool>,
+}
+
 /// A rented machine that is ready.
 pub struct Session<'a> {
     pub shell: Box<dyn RemoteShell>,
     system: &'a dyn System,
     monitor: &'a dyn Monitor,
     timing: Timing,
-    started: u64,
-    max_hours: f64,
-    price: f64,
+    folder: &'a Path,
+    record: RefCell<Record>,
+    outlook: &'a Outlook,
+}
+
+/// How a remote job ended.
+#[derive(Debug, Default)]
+pub struct Followed {
+    pub status: RemoteStatus,
+    /// Seconds spent in the stage called `training`, if it was seen from start to end.
+    pub training_seconds: Option<u64>,
 }
 
 impl Session<'_> {
     fn spent(&self) -> f64 {
-        self.system.now().saturating_sub(self.started) as f64 / 3600.0 * self.price
+        let record = self.record.borrow();
+        self.system.now().saturating_sub(record.started) as f64 / 3600.0 * record.price_per_hour
     }
 
     /// Stops on cancel or at the time limit, and refreshes the cost so far.
     pub fn check(&self) -> Result<()> {
         self.monitor.set_cost(self.spent());
         self.monitor.check_cancelled()?;
-        if self.system.now().saturating_sub(self.started) as f64 >= self.max_hours * 3600.0 {
+        let record = self.record.borrow();
+        if self.system.now().saturating_sub(record.started) as f64 >= record.max_hours * 3600.0 {
+            self.outlook.lost.set(true);
             return Err(failed("the maximum run time was reached"));
         }
         Ok(())
     }
 
-    /// Uploads `bundle`, starts its `run.sh` in the background and follows its status
-    /// file until it is done.
-    pub fn run_bundle(&self, bundle: &Path) -> Result<RemoteStatus> {
+    /// Uploads `bundle`, checks it there and starts its `run.sh` in the background.
+    pub fn start(&self, bundle: &Path) -> Result<()> {
         self.check()?;
         self.monitor.progress(0.1, "uploading");
-        self.shell
-            .run("mkdir -p /workspace && rm -rf /workspace/job")?;
-        self.shell.upload(bundle, REMOTE_DIR)?;
+        transfer::upload_checked(
+            self.shell.as_ref(),
+            bundle,
+            REMOTE_DIR,
+            self.timing.poll,
+            self.monitor,
+        )?;
         self.shell.run(
             "cd /workspace/job && mkdir -p out && nohup bash run.sh > out/log.txt 2>&1 < /dev/null &",
         )?;
+        let mut record = self.record.borrow_mut();
+        record.uploaded = true;
+        record.save(self.folder)
+    }
+
+    /// Follows the status file of the remote job until it is done.
+    pub fn follow(&self) -> Result<Followed> {
         let mut shown = String::new();
+        let mut last_answer = String::new();
+        let mut training_since = None;
+        let mut training_seconds = None;
+        self.monitor.set_activity(self.system.now());
         loop {
-            self.check()?;
+            self.monitor.check_cancelled()?;
             // A lost connection is tried again; the time limit still applies.
             let answer = self
                 .shell
-                .run("cat /workspace/job/out/status.json 2>/dev/null || true");
-            let status: Option<RemoteStatus> = answer
-                .ok()
-                .and_then(|text| serde_json::from_str(&text).ok());
-            if let Some(status) = status {
+                .run("cat /workspace/job/out/status.json 2>/dev/null || true")
+                .unwrap_or_default();
+            // A status that stops changing is how a stuck machine is noticed.
+            if !answer.is_empty() && answer != last_answer {
+                self.monitor.set_activity(self.system.now());
+                last_answer.clone_from(&answer);
+            }
+            if let Ok(status) = serde_json::from_str::<RemoteStatus>(&answer) {
                 if status.stage != shown {
                     self.monitor
                         .log(&format!("rented machine: {}", status.stage));
+                    if status.stage == "training" {
+                        training_since = Some(self.system.now());
+                    } else if let Some(since) = training_since.take() {
+                        training_seconds = Some(self.system.now().saturating_sub(since));
+                    }
                     shown.clone_from(&status.stage);
                 }
                 self.monitor
@@ -190,14 +246,33 @@ impl Session<'_> {
                     for line in tail.lines() {
                         self.monitor.log(line);
                     }
+                    self.outlook.lost.set(true);
                     return Err(failed(format!("the rented machine reported: {error}")));
                 }
                 if status.done {
-                    return Ok(status);
+                    // Finished results are fetched even at the end of the time.
+                    self.outlook.results_ready.set(true);
+                    return Ok(Followed {
+                        status,
+                        training_seconds,
+                    });
                 }
             }
+            self.check()?;
             std::thread::sleep(self.timing.poll);
         }
+    }
+
+    /// Copies a folder of the machine here, verifying every file.
+    pub fn download(&self, remote: &str, local: &Path) -> Result<()> {
+        self.monitor.set_cost(self.spent());
+        transfer::download_checked(
+            self.shell.as_ref(),
+            remote,
+            local,
+            self.timing.poll,
+            self.monitor,
+        )
     }
 }
 
@@ -211,29 +286,56 @@ pub struct Rental<'a> {
 }
 
 impl Rental<'_> {
-    /// Rents the machine of a confirmed quote, runs `work` on it, and destroys it.
-    /// `folder` receives the one-off key and the known-hosts file of this job.
+    /// Rents the machine of a confirmed quote, runs `work` on it, and destroys it,
+    /// unless the results are ready there and `work` failed to bring them here.
+    /// `folder` receives the one-off key, the known-hosts file and the record.
     pub fn run<T>(
         &self,
         quote: &Quote,
         job: Uuid,
         folder: &Path,
-        disk_gb: u32,
+        task: Task,
         monitor: &dyn Monitor,
         work: impl FnOnce(&Session) -> Result<T>,
     ) -> Result<T> {
         monitor.check_cancelled()?;
-        self.ledger
-            .reserve(job, quote.worst_case_cost, quote.limits.spending_limit)?;
-        let label = format!("{LABEL_PREFIX}{job}");
+        let title = match &task {
+            Task::Training(_) => "Training".to_string(),
+            Task::Render { title, .. } => format!("Encoding of {title}"),
+        };
+        let mut record = Record {
+            job,
+            instance: None,
+            price_per_hour: quote.offer.price_per_hour,
+            started: self.system.now(),
+            max_hours: quote.max_hours,
+            estimate: quote.estimated_cost,
+            destroy_when_done: quote
+                .training
+                .as_ref()
+                .is_none_or(|t| t.destroy_after_download),
+            uploaded: false,
+            finished: false,
+            task,
+        };
+        let entry = Entry {
+            estimate: quote.estimated_cost,
+            started: record.started,
+            title,
+            ..Entry::new(job, quote.worst_case_cost)
+        };
+        self.ledger.reserve(entry, quote.limits.spending_limit)?;
+        monitor.set_amounts(quote.estimated_cost, None);
         let created = (|| {
             let (key, public) = self.shells.create_key(folder)?;
             let spec = CreateSpec {
                 image: IMAGE.to_string(),
-                disk_gb,
+                disk_gb: quote.disk_gb,
                 onstart: onstart(&public, (quote.max_hours * 3600.0) as u64)?,
-                label: label.clone(),
+                label: record.label(),
             };
+            // Written first: if the answer is lost, the label leads back to this job.
+            record.save(folder)?;
             monitor.progress(0.02, "renting the machine");
             let id = self.api.create_instance(quote.offer.id, &spec)?;
             Ok((id, key))
@@ -243,13 +345,19 @@ impl Rental<'_> {
             Err(error) => {
                 // The answer may have been lost after the instance was made.
                 let mut clean = true;
-                if let Ok(list) = self.api.list_instances() {
-                    for instance in list.iter().filter(|i| i.label == label) {
-                        clean &= destroy_and_confirm(self.api, instance.id, self.timing).is_ok();
+                match self.api.list_instances() {
+                    Ok(list) => {
+                        for instance in list.iter().filter(|i| i.label == record.label()) {
+                            clean &=
+                                destroy_and_confirm(self.api, instance.id, self.timing).is_ok();
+                        }
                     }
+                    // Not knowing is not clean: the record stays and is looked at later.
+                    Err(_) => clean = false,
                 }
                 if clean {
                     self.ledger.settle(job, 0.0)?;
+                    Record::remove(folder);
                 }
                 return Err(error);
             }
@@ -260,45 +368,173 @@ impl Rental<'_> {
             timing: self.timing,
             armed: true,
         };
-        let started = self.system.now();
+        record.started = self.system.now();
+        record.instance = Some(id);
         monitor.set_instance(Some(id));
         monitor.log(&format!(
             "rented instance {id} at {:.2} USD per hour",
             quote.offer.price_per_hour
         ));
+        let outlook = Outlook::default();
         let outcome = (|| {
+            record.save(folder)?;
             self.ledger.attach(job, id)?;
-            let target = self.wait_until_reachable(id, key, folder, monitor)?;
-            let session = Session {
-                shell: self.shells.connect(target),
-                system: self.system,
-                monitor,
-                timing: self.timing,
-                started,
-                max_hours: quote.max_hours,
-                price: quote.offer.price_per_hour,
-            };
-            self.wait_for_shell(&session)?;
-            work(&session)
+            self.work_on(record.clone(), key, folder, monitor, &outlook, work)
         })();
-        monitor.progress(0.95, "destroying the rented machine");
         guard.armed = false;
-        let destroyed = destroy_and_confirm(self.api, id, self.timing);
-        let cost =
-            self.system.now().saturating_sub(started) as f64 / 3600.0 * quote.offer.price_per_hour;
-        monitor.set_cost(cost);
-        match destroyed {
-            Ok(()) => {
-                self.ledger.settle(job, cost)?;
-                monitor.set_instance(None);
-                monitor.log(&format!("instance {id} destroyed and confirmed gone"));
-                outcome
+        let record = Record::load(folder).unwrap_or(record);
+        match outcome {
+            Ok(value) => {
+                self.succeeded(record, folder, monitor)?;
+                Ok(value)
+            }
+            // Results that were not downloaded are not thrown away without the owner.
+            // Stopping the job is his word; past the time limit nothing is left.
+            Err(error)
+                if outlook.results_ready.get()
+                    && !matches!(error, Error::Cancelled)
+                    && record.hours(self.system.now()) < record.max_hours =>
+            {
+                Err(self.still_rented(&record, monitor, error))
             }
             Err(error) => {
-                monitor.log(&error.to_string());
+                self.close(&record, folder, monitor)?;
                 Err(error)
             }
         }
+    }
+
+    /// Takes up a rental of an earlier run of the app: connects to the machine again and
+    /// runs `work`. The machine is destroyed after success (unless the owner chose to
+    /// keep it), on cancel, or when it has nothing left to give; after any other problem
+    /// it is kept.
+    pub fn resume<T>(
+        &self,
+        record: Record,
+        folder: &Path,
+        monitor: &dyn Monitor,
+        work: impl FnOnce(&Session) -> Result<T>,
+    ) -> Result<T> {
+        let id = record
+            .instance
+            .ok_or_else(|| failed("this rental never got a machine"))?;
+        monitor.set_instance(Some(id));
+        monitor.log(&format!("reconnecting to instance {id}"));
+        let outlook = Outlook::default();
+        let key = folder.join("id_ed25519");
+        let outcome = self.work_on(record.clone(), key, folder, monitor, &outlook, work);
+        let record = Record::load(folder).unwrap_or(record);
+        match outcome {
+            Ok(value) => {
+                self.succeeded(record, folder, monitor)?;
+                Ok(value)
+            }
+            Err(error) if matches!(error, Error::Cancelled) || outlook.lost.get() => {
+                self.close(&record, folder, monitor)?;
+                Err(error)
+            }
+            Err(error) => Err(self.still_rented(&record, monitor, error)),
+        }
+    }
+
+    /// Destroys the machine, or keeps it if the owner chose so.
+    fn succeeded(&self, record: Record, folder: &Path, monitor: &dyn Monitor) -> Result<()> {
+        if record.destroy_when_done {
+            self.close(&record, folder, monitor)
+        } else {
+            self.keep(record, folder, monitor)
+        }
+    }
+
+    /// The error of a job whose machine is kept: what it costs and what can be done.
+    fn still_rented(&self, record: &Record, monitor: &dyn Monitor, error: Error) -> Error {
+        let hours = record.hours(self.system.now());
+        monitor.set_cost(hours * record.price_per_hour);
+        let minutes = ((record.max_hours - hours).max(0.0) * 60.0).round();
+        failed(format!(
+            "{error}. Instance {} is still rented, so that nothing is lost: it keeps billing at \
+             {:.2} USD per hour until you destroy it, for {minutes} more minutes at most (its time \
+             limit), when whatever was not downloaded is lost. Press Reconnect to try again, or \
+             destroy it from the list of rented machines.",
+            record.instance.unwrap_or_default(),
+            record.price_per_hour,
+        ))
+    }
+
+    fn work_on<T>(
+        &self,
+        record: Record,
+        key: std::path::PathBuf,
+        folder: &Path,
+        monitor: &dyn Monitor,
+        outlook: &Outlook,
+        work: impl FnOnce(&Session) -> Result<T>,
+    ) -> Result<T> {
+        let id = record.instance.unwrap_or_default();
+        let target = self.wait_until_reachable(id, key, folder, monitor)?;
+        let session = Session {
+            shell: self.shells.connect(target),
+            system: self.system,
+            monitor,
+            timing: self.timing,
+            folder,
+            record: RefCell::new(record),
+            outlook,
+        };
+        self.wait_for_shell(&session)?;
+        work(&session)
+    }
+
+    /// The owner chose to keep the machine after the download.
+    fn keep(&self, mut record: Record, folder: &Path, monitor: &dyn Monitor) -> Result<()> {
+        record.finished = true;
+        record.save(folder)?;
+        monitor.log(
+            "the machine is kept, as you chose: it costs money until you destroy it from the list \
+             of rented machines, or until its time limit",
+        );
+        Ok(())
+    }
+
+    /// Destroys the machine, records what it cost and forgets the rental.
+    fn close(&self, record: &Record, folder: &Path, monitor: &dyn Monitor) -> Result<()> {
+        let Some(id) = record.instance else {
+            return Ok(());
+        };
+        monitor.progress(0.95, "destroying the rented machine");
+        let destroyed = destroy_and_confirm(self.api, id, self.timing);
+        let cost = self.system.now().saturating_sub(record.started) as f64 / 3600.0
+            * record.price_per_hour;
+        monitor.set_cost(cost);
+        if let Err(error) = destroyed {
+            monitor.log(&error.to_string());
+            return Err(error);
+        }
+        self.ledger.settle(record.job, cost)?;
+        monitor.set_instance(None);
+        monitor.log(&format!("instance {id} destroyed and confirmed gone"));
+        Record::remove(folder);
+        // The bill may not be ready yet; Settings asks again later.
+        let billed = self.api.charges(record.started).ok().and_then(|charges| {
+            let mine: Vec<f64> = charges
+                .iter()
+                .filter(|c| c.instance == id)
+                .map(|c| c.usd)
+                .collect();
+            let _ = self.ledger.set_billed(&charges);
+            (!mine.is_empty()).then(|| mine.iter().sum::<f64>())
+        });
+        monitor.set_amounts(record.estimate, billed);
+        monitor.log(&match billed {
+            Some(billed) => format!(
+                "cost: estimated {:.2} USD before renting, billed by Vast.ai {billed:.2} USD",
+                record.estimate
+            ),
+            None => {
+                format!("cost: about {cost:.2} USD (estimate; Vast.ai has not given the bill yet)")
+            }
+        });
+        Ok(())
     }
 
     fn wait_until_reachable(
@@ -339,7 +575,7 @@ impl Rental<'_> {
     fn wait_for_shell(&self, session: &Session) -> Result<()> {
         let started = self.system.now();
         loop {
-            session.check()?;
+            session.monitor.check_cancelled()?;
             match session.shell.run("true") {
                 Ok(_) => return Ok(()),
                 Err(error) if self.system.now().saturating_sub(started) >= READY_SECONDS => {

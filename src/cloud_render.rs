@@ -12,18 +12,19 @@ use uuid::Uuid;
 
 use crate::audio::check::generation_flags;
 use crate::audio::read_wav;
-use crate::cost::Quote;
+use crate::cost::{Needs, Quote};
 use crate::engine::VoiceSpec;
 use crate::error::{Result, failed, invalid, refused};
 use crate::generation::{LineState, Manifest, Origin, ResolvedVoice, assemble_episode, clip_path};
 use crate::jobs::Monitor;
-use crate::rental::Rental;
+use crate::rental::{Record, Rental, Session, Task};
 use crate::settings::ModelSize;
 use crate::store::{copy_tree, create_private_dir, write_json};
 use crate::training::write_remote_scripts;
 
-/// Disk of the rented machine.
-pub const REMOTE_DISK_GB: u32 = 40;
+/// Disk of the rented machine, unless the owner chooses otherwise.
+const DISK_GB: u32 = 40;
+const MIN_DISK_GB: u32 = 30;
 /// Renting, installing and downloading models, in hours (estimate).
 const SETUP_HOURS: f64 = 0.25;
 
@@ -32,6 +33,24 @@ pub fn gpu_ram_gb(model: ModelSize) -> u32 {
     match model {
         ModelSize::Large => 12,
         ModelSize::Small => 8,
+    }
+}
+
+/// What a rendering machine needs for the model the voices were made with.
+pub fn needs(model: ModelSize) -> Needs {
+    Needs {
+        gpu_ram_gb: gpu_ram_gb(model),
+        min_gpu_ram_gb: gpu_ram_gb(model),
+        disk_gb: DISK_GB,
+        min_disk_gb: MIN_DISK_GB,
+    }
+}
+
+/// Size of the models the rented machine downloads (estimate).
+pub fn model_gb(model: ModelSize) -> f64 {
+    match model {
+        ModelSize::Large => 6.0,
+        ModelSize::Small => 4.0,
     }
 }
 
@@ -111,6 +130,7 @@ pub fn build_bundle(manifest: &Manifest, voices: &[ResolvedVoice], folder: &Path
 
 pub struct CloudRender<'a> {
     pub rental: Rental<'a>,
+    pub episode_id: Uuid,
     /// Folder of the episode.
     pub episode: &'a Path,
     /// Scratch folder of the job.
@@ -137,24 +157,56 @@ impl CloudRender<'_> {
         }
         manifest.save(self.episode)?;
         let bundle = self.work.join("bundle");
-        let download = self.work.join("download");
         monitor.progress(0.01, "preparing the upload");
         let sent = build_bundle(manifest, voices, &bundle)?;
-        create_private_dir(&download)?;
+        let task = Task::Render {
+            episode: self.episode_id,
+            title: self.title.to_string(),
+        };
         let outcome = self
             .rental
-            .run(quote, job, self.work, REMOTE_DISK_GB, monitor, |session| {
-                session.run_bundle(&bundle)?;
-                session.check()?;
-                monitor.progress(0.88, "downloading the audio");
-                session
-                    .shell
-                    .download("/workspace/job/out/clips", &download)
+            .run(quote, job, self.work, task, monitor, |session| {
+                session.start(&bundle)?;
+                self.fetch(session, monitor)
             });
+        self.finish(manifest, sent, outcome, monitor)
+    }
+
+    /// Follows a rendering started by an earlier run of the app, and fetches it.
+    /// `manifest` is the one saved with the episode.
+    pub fn resume(
+        &self,
+        record: Record,
+        manifest: &mut Manifest,
+        monitor: &dyn Monitor,
+    ) -> Result<String> {
+        let sent = manifest.pending();
+        let outcome = self.rental.resume(record, self.work, monitor, |session| {
+            self.fetch(session, monitor)
+        });
+        self.finish(manifest, sent, outcome, monitor)
+    }
+
+    fn fetch(&self, session: &Session, monitor: &dyn Monitor) -> Result<()> {
+        session.follow()?;
+        monitor.progress(0.88, "downloading the audio");
+        session.download("/workspace/job/out/clips", &self.work.join("download"))
+    }
+
+    fn finish(
+        &self,
+        manifest: &mut Manifest,
+        sent: usize,
+        outcome: Result<()>,
+        monitor: &dyn Monitor,
+    ) -> Result<String> {
         // Clips that arrived are kept even if the job failed afterwards.
-        let received = self.collect(manifest, &download.join("clips"));
-        let _ = fs::remove_dir_all(&bundle);
-        let _ = fs::remove_dir_all(&download);
+        let download = self.work.join("download");
+        let received = self.collect(manifest, &download);
+        if Record::load(self.work).map_or(true, |r| r.finished) {
+            let _ = fs::remove_dir_all(self.work.join("bundle"));
+            let _ = fs::remove_dir_all(&download);
+        }
         let received = received?;
         outcome?;
         if manifest.pending() > 0 {
