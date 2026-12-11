@@ -172,6 +172,86 @@ pub fn estimate_total(offer: &Offer, hours: f64, disk_gb: u32, model_gb: f64) ->
         + offer.download_per_gb * model_gb
 }
 
+/// How fast the files reach the machine: 20 Mbit/s of uplink (estimate).
+pub const UPLOAD_BYTES_PER_SECOND: f64 = 2.5e6;
+/// The forecast is a range: a job usually takes between these shares of the estimate
+/// (estimate).
+pub const RANGE_LOW: f64 = 0.7;
+pub const RANGE_HIGH: f64 = 1.5;
+
+/// Where the speed used for the work part comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Basis {
+    /// A finished training measured it on the same GPU model.
+    Measured,
+    /// A guess: nothing was measured on this GPU model.
+    Assumed,
+}
+
+/// The hours of a job, part by part.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct HourParts {
+    pub setup: f64,
+    pub upload: f64,
+    pub work: f64,
+    pub download: f64,
+}
+
+/// What Check costs says before anything is rented (REQ-131).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Forecast {
+    pub hours: f64,
+    pub low_hours: f64,
+    pub high_hours: f64,
+    pub parts: HourParts,
+    pub cost: f64,
+    pub cost_low: f64,
+    pub cost_high: f64,
+    pub basis: Basis,
+}
+
+/// What a job needs, before an offer is chosen.
+#[derive(Debug, Clone, Copy)]
+pub struct Work {
+    pub setup: f64,
+    pub work: f64,
+    pub download: f64,
+    pub upload_bytes: u64,
+    pub basis: Basis,
+}
+
+/// Total time and cost of a job on an offer: setup, upload of the files, work and
+/// download, with the range of [`RANGE_LOW`] to [`RANGE_HIGH`]. A pure calculation: it
+/// rents nothing.
+pub fn forecast(job: Work, offer: &Offer, disk_gb: u32, model_gb: f64) -> Forecast {
+    let Work {
+        setup,
+        work,
+        download,
+        upload_bytes,
+        basis,
+    } = job;
+    let upload = upload_bytes as f64 / UPLOAD_BYTES_PER_SECOND / 3600.0;
+    let hours = setup + upload + work + download;
+    let cost = |h: f64| estimate_total(offer, h, disk_gb, model_gb);
+    Forecast {
+        hours,
+        low_hours: hours * RANGE_LOW,
+        high_hours: hours * RANGE_HIGH,
+        parts: HourParts {
+            setup,
+            upload,
+            work,
+            download,
+        },
+        cost: cost(hours),
+        cost_low: cost(hours * RANGE_LOW),
+        cost_high: cost(hours * RANGE_HIGH),
+        basis,
+    }
+}
+
 /// What a rental is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -476,6 +556,46 @@ impl Ledger {
 mod tests {
     use super::*;
     use crate::testkit::offer;
+
+    // covers: REQ-131
+    #[test]
+    fn forecast_has_parts_and_range() {
+        let job = Work {
+            setup: 0.25,
+            work: 1.0,
+            download: 0.1,
+            upload_bytes: 9_000_000_000,
+            basis: Basis::Assumed,
+        };
+        let cheap = offer(1, 0.5);
+        let f = forecast(job, &cheap, 80, 10.0);
+        // 9 GB at 2.5 MB/s is one hour.
+        assert!((f.parts.upload - 1.0).abs() < 1e-9);
+        assert!((f.hours - 2.35).abs() < 1e-9);
+        assert_eq!(
+            f.hours,
+            f.parts.setup + f.parts.upload + f.parts.work + f.parts.download
+        );
+        assert!((f.low_hours - 2.35 * RANGE_LOW).abs() < 1e-9);
+        assert!((f.high_hours - 2.35 * RANGE_HIGH).abs() < 1e-9);
+        assert!(f.cost_low < f.cost && f.cost < f.cost_high);
+        assert_eq!(f.cost, estimate_total(&cheap, f.hours, 80, 10.0));
+        // A dearer machine costs more for the same time; the time does not change.
+        let dear = forecast(job, &offer(2, 1.0), 80, 10.0);
+        assert!(dear.cost > f.cost);
+        assert_eq!(dear.hours, f.hours);
+        // Nothing to upload: no upload time.
+        let none = forecast(
+            Work {
+                upload_bytes: 0,
+                ..job
+            },
+            &cheap,
+            80,
+            10.0,
+        );
+        assert_eq!(none.parts.upload, 0.0);
+    }
 
     const NEEDS: Needs = Needs {
         gpu_ram_gb: 24,

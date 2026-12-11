@@ -9,6 +9,7 @@
 pub mod actors;
 pub mod app;
 pub mod audio;
+pub mod choices;
 pub mod cloud_render;
 pub mod cost;
 pub mod engine;

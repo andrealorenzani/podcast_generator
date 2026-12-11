@@ -11,8 +11,12 @@ use uuid::Uuid;
 
 use super::App;
 use crate::actors::Voice;
+use crate::choices::{self, Choices};
 use crate::cloud_render::{self, CloudRender, MIXED_WARNING};
-use crate::cost::{Purpose, Quote, QuoteRequest, RentalInput, RentalOptions, estimate_total};
+use crate::cost::{
+    Basis, Forecast, Purpose, Quote, QuoteRequest, RentalInput, RentalOptions, Work,
+    estimate_total, forecast,
+};
 use crate::engine::VoiceSpec;
 use crate::error::{Result, refused};
 use crate::generation::{LineState, Manifest, Origin, ResolvedVoice, plan};
@@ -20,7 +24,7 @@ use crate::jobs::{Job, Kind, Monitor};
 use crate::providers::{ProviderKind, gpuai, packetai, runpod};
 use crate::rental::Rental;
 use crate::secrets::Secret;
-use crate::settings::ModelSize;
+use crate::settings::{LastRental, ModelSize, TrainingSpeed};
 use crate::training::{self, Detail, Done, Plan, TrainingInput, TrainingRun};
 use crate::vast::{BASE_URL, CloudApi, Offer, VastClient};
 
@@ -125,8 +129,20 @@ pub struct Offers {
     /// Training only.
     pub plan: Option<Plan>,
     pub presets: Vec<Preset>,
-    /// `true` once a training has measured how long an epoch takes.
+    /// `true` once a training has measured how long an epoch takes on this GPU model.
     pub speed_measured: bool,
+    /// The dropdowns of the form: from the offers, or the app's own lists.
+    pub choices: Choices,
+}
+
+/// What Check costs shows: time and cost on the offer the form starts from. Nothing is
+/// rented, reserved or quoted.
+#[derive(Debug, Serialize)]
+pub struct CostCheck {
+    pub forecast: Forecast,
+    pub offer: Offer,
+    pub notes: Vec<String>,
+    pub choices: Choices,
 }
 
 /// An offer of a provider.
@@ -136,29 +152,49 @@ pub struct OfferRef {
     pub id: u64,
 }
 
+/// Hours of audio the training goes through; a trial goes through a handful of clips only.
+fn training_audio_hours(report: &training::CheckReport, trial: bool) -> f64 {
+    let share = if trial {
+        (12.0 / report.clips.max(1) as f64).min(1.0)
+    } else {
+        1.0
+    };
+    report.minutes / 60.0 * share
+}
+
+/// Size in bytes of the 48 kHz, 24-bit, mono clips that are sent (estimate).
+fn audio_bytes(hours: f64) -> u64 {
+    (hours * 3600.0 * 48_000.0 * 3.0) as u64
+}
+
 /// A job about to be priced.
 struct Request {
     rental: RentalOptions,
     hours: f64,
+    /// Bytes sent to the machine (estimate).
+    upload_bytes: u64,
     model_gb: f64,
     model_size: ModelSize,
 }
 
-/// The picked offer, or the cheapest one.
-fn pick(offers: &[Offer], rental: &RentalOptions) -> Result<Offer> {
+/// The picked offer, or the best one to start from (the owner's last rental if it still
+/// fits, else the cheapest).
+fn pick(offers: &[Offer], rental: &RentalOptions, last: Option<&LastRental>) -> Result<Offer> {
     match rental.offer_id {
         Some(id) => offers
             .iter()
             .find(|o| o.id == id && rental.provider.is_none_or(|p| p == o.provider))
             .cloned()
             .ok_or_else(|| refused("that offer is gone: look at the offers again")),
-        None => offers.first().cloned().ok_or_else(|| {
-            refused(format!(
-                "no machine with {} GB of GPU memory is offered under {:.2} USD per hour right \
-                 now: try later, raise the price limit or change your choices",
-                rental.min_gpu_ram_gb, rental.max_price_per_hour
-            ))
-        }),
+        None => choices::best_offer(offers, last)
+            .map(|i| offers[i].clone())
+            .ok_or_else(|| {
+                refused(format!(
+                    "no machine with {} GB of GPU memory is offered under {:.2} USD per hour right \
+                     now: try later, raise the price limit or change your choices",
+                    rental.min_gpu_ram_gb, rental.max_price_per_hour
+                ))
+            }),
     }
 }
 
@@ -239,6 +275,18 @@ impl App {
     fn offer_list(&self, request: Request) -> Result<Offers> {
         let (found, notes) = self.search(&request.rental)?;
         let hours = request.hours.min(request.rental.max_hours);
+        let config = self.config.get();
+        let best = choices::best_offer(&found, config.last_rental.as_ref());
+        let choices = choices::build(
+            &found,
+            &self.keyed_providers(),
+            &request.rental,
+            best.map(|i| &found[i]),
+        );
+        let selected = best.map(|i| OfferRef {
+            provider: found[i].provider,
+            id: found[i].id,
+        });
         let offers: Vec<OfferView> = found
             .into_iter()
             .map(|offer| OfferView {
@@ -253,10 +301,8 @@ impl App {
             })
             .collect();
         Ok(Offers {
-            selected: offers.first().map(|o| OfferRef {
-                provider: o.offer.provider,
-                id: o.offer.id,
-            }),
+            selected,
+            choices,
             offers,
             notes,
             rental: request.rental,
@@ -275,7 +321,12 @@ impl App {
         training: Option<Plan>,
         mut notices: Vec<String>,
     ) -> Result<Quote> {
-        let offer = pick(&self.search(&request.rental)?.0, &request.rental)?;
+        let last = self.config.get().last_rental;
+        let offer = pick(
+            &self.search(&request.rental)?.0,
+            &request.rental,
+            last.as_ref(),
+        )?;
         notices.push(UPLOAD_NOTICE.to_string());
         let rental = &request.rental;
         notices.push(timer_notice(
@@ -318,6 +369,13 @@ impl App {
             .confirm(quote, &config.limits, self.system.now())?;
         self.config.update(|c| {
             c.upload_notice_accepted = true;
+            c.last_rental = Some(LastRental {
+                provider: quote.offer.provider,
+                gpu_name: quote.offer.gpu_name.clone(),
+                disk_gb: quote.disk_gb,
+                max_hours: quote.max_hours,
+                wait_hours: quote.waiting_hours,
+            });
             Ok(())
         })?;
         Ok(quote)
@@ -334,12 +392,37 @@ impl App {
         let report = training::check(&self.data, voice, &plan.languages)?;
         training::require_ready(&report)?;
         let request = Request {
-            hours: self.training_hours(&report, plan.epochs, plan.trial, model),
+            hours: self.training_hours(
+                &report,
+                plan.epochs,
+                plan.trial,
+                model,
+                self.expected_gpu(&rental).as_deref(),
+            ),
+            upload_bytes: audio_bytes(training_audio_hours(&report, plan.trial)),
             model_gb: training::model_gb(model),
             model_size: model,
             rental,
         };
         Ok((request, plan, report))
+    }
+
+    /// The speed per epoch and hour of audio for a GPU model: the one measured on the same
+    /// model, else the assumed one.
+    fn speed_for(&self, gpu: Option<&str>) -> (f64, Basis) {
+        match self.config.get().speed_for(gpu) {
+            Some(measured) => (measured, Basis::Measured),
+            None => (training::ASSUMED_HOURS_PER_EPOCH, Basis::Assumed),
+        }
+    }
+
+    /// The GPU model the estimate assumes before an offer is picked: the one the owner
+    /// asked for, else the one of the last measured training.
+    fn expected_gpu(&self, rental: &RentalOptions) -> Option<String> {
+        rental
+            .gpu_name
+            .clone()
+            .or_else(|| self.config.get().training_speed.map(|s| s.gpu))
     }
 
     fn training_hours(
@@ -348,19 +431,10 @@ impl App {
         epochs: u32,
         trial: bool,
         model: ModelSize,
+        gpu: Option<&str>,
     ) -> f64 {
-        // A trial goes through a handful of clips only.
-        let share = if trial {
-            (12.0 / report.clips.max(1) as f64).min(1.0)
-        } else {
-            1.0
-        };
-        let speed = self
-            .config
-            .get()
-            .training_hours_per_epoch
-            .unwrap_or(training::ASSUMED_HOURS_PER_EPOCH);
-        training::estimated_hours(epochs, report.minutes / 60.0 * share, speed, model)
+        let (speed, _) = self.speed_for(gpu);
+        training::estimated_hours(epochs, training_audio_hours(report, trial), speed, model)
     }
 
     /// The offers for these training choices, and what each detail level would take.
@@ -370,12 +444,24 @@ impl App {
         let model_gb = request.model_gb;
         let max_hours = request.rental.max_hours;
         let model = request.model_size;
+        let gpu = self.expected_gpu(&request.rental);
         let mut offers = self.offer_list(request)?;
-        let selected = offers.offers.first().map(|o| o.offer.clone());
+        let selected = offers
+            .selected
+            .as_ref()
+            .and_then(|r| {
+                offers
+                    .offers
+                    .iter()
+                    .find(|o| o.offer.id == r.id && o.offer.provider == r.provider)
+            })
+            .map(|o| o.offer.clone());
+        let gpu = selected.as_ref().map(|o| o.gpu_name.clone()).or(gpu);
         offers.presets = Detail::ALL
             .into_iter()
             .map(|detail| {
-                let hours = self.training_hours(&report, detail.epochs(), false, model);
+                let hours =
+                    self.training_hours(&report, detail.epochs(), false, model, gpu.as_deref());
                 Preset {
                     detail,
                     epochs: detail.epochs(),
@@ -387,7 +473,7 @@ impl App {
                 }
             })
             .collect();
-        offers.speed_measured = self.config.get().training_hours_per_epoch.is_some();
+        offers.speed_measured = self.speed_for(gpu.as_deref()).1 == Basis::Measured;
         offers.plan = Some(plan);
         Ok(offers)
     }
@@ -412,6 +498,90 @@ impl App {
         self.issue(purpose, request, Some(plan), notices)
     }
 
+    /// Check costs for a training: the time and the cost on the offer the form starts
+    /// from, as a range. It only reads offers; nothing is rented, reserved or quoted.
+    pub fn check_costs_training(&self, voice: Uuid, input: &TrainingInput) -> Result<CostCheck> {
+        let (request, plan, report) = self.training_request(voice, input)?;
+        let (disk, model_gb, model_size) =
+            (request.rental.disk_gb, request.model_gb, request.model_size);
+        let offers = self.offer_list(request)?;
+        let offer = self.chosen_offer(&offers)?;
+        let (speed, basis) = self.speed_for(Some(&offer.gpu_name));
+        let audio = training_audio_hours(&report, plan.trial);
+        let (setup, download) = training::fixed_hours();
+        let job = Work {
+            setup,
+            work: training::work_hours(plan.epochs, audio, speed, model_size),
+            download,
+            upload_bytes: audio_bytes(audio),
+            basis,
+        };
+        let mut notes = offers.notes.clone();
+        if basis == Basis::Assumed {
+            notes.push("The speed is assumed for this GPU: no training was measured on it.".into());
+        }
+        Ok(CostCheck {
+            forecast: forecast(job, &offer, disk, model_gb),
+            offer,
+            notes,
+            choices: offers.choices,
+        })
+    }
+
+    /// Check costs for rendering an episode on a provider.
+    pub fn check_costs_render(&self, episode: Uuid, input: &RentalInput) -> Result<CostCheck> {
+        let (request, _) = self.render_request(episode, input)?;
+        let (disk, model_gb, hours, upload_bytes) = (
+            request.rental.disk_gb,
+            request.model_gb,
+            request.hours,
+            request.upload_bytes,
+        );
+        let offers = self.offer_list(request)?;
+        let offer = self.chosen_offer(&offers)?;
+        let job = Work {
+            setup: cloud_render::setup_hours(),
+            work: hours - cloud_render::setup_hours(),
+            download: 0.0,
+            upload_bytes,
+            // Rendering has one fixed speed ratio: it is not measured per GPU.
+            basis: Basis::Assumed,
+        };
+        Ok(CostCheck {
+            forecast: forecast(job, &offer, disk, model_gb),
+            offer,
+            notes: offers.notes.clone(),
+            choices: offers.choices,
+        })
+    }
+
+    /// The offer of a list that the form starts from (or that the owner picked).
+    fn chosen_offer(&self, offers: &Offers) -> Result<Offer> {
+        let by = offers
+            .rental
+            .offer_id
+            .map(|id| (id, offers.rental.provider));
+        let wanted = match by {
+            Some((id, provider)) => offers
+                .offers
+                .iter()
+                .find(|o| o.offer.id == id && provider.is_none_or(|p| p == o.offer.provider)),
+            None => offers.selected.as_ref().and_then(|r| {
+                offers
+                    .offers
+                    .iter()
+                    .find(|o| o.offer.id == r.id && o.offer.provider == r.provider)
+            }),
+        };
+        wanted.map(|o| o.offer.clone()).ok_or_else(|| {
+            refused(format!(
+                "no machine with {} GB of GPU memory is offered under {:.2} USD per hour right \
+                 now: try later, raise the price limit or change your choices",
+                offers.rental.min_gpu_ram_gb, offers.rental.max_price_per_hour
+            ))
+        })
+    }
+
     pub fn start_training(
         self: &Arc<Self>,
         quote_id: Uuid,
@@ -430,6 +600,7 @@ impl App {
             format!("Training of {name}")
         };
         let app = self.clone();
+        let gpu = quote.offer.gpu_name.clone();
         self.jobs.submit(
             Kind::Training,
             Some(voice),
@@ -441,16 +612,21 @@ impl App {
                     engines: app.engines.as_ref(),
                 }
                 .run(&quote, voice, job.id, job)?;
-                app.remember_speed(done)
+                app.remember_speed(done, &gpu)
             }),
         )
     }
 
-    /// Keeps the measured speed for the next estimate.
-    pub(super) fn remember_speed(&self, done: Done) -> Result<String> {
+    /// Keeps the measured speed, with the GPU model it was measured on, for the next
+    /// estimate. The old 0.4.0 key is replaced by the new one.
+    pub(super) fn remember_speed(&self, done: Done, gpu: &str) -> Result<String> {
         if let Some(measured) = done.hours_per_epoch {
             self.config.update(|c| {
-                c.training_hours_per_epoch = Some(measured);
+                c.training_hours_per_epoch = None;
+                c.training_speed = Some(TrainingSpeed {
+                    gpu: gpu.to_string(),
+                    hours_per_epoch: measured,
+                });
                 Ok(())
             })?;
         }
@@ -527,6 +703,8 @@ impl App {
         };
         let request = Request {
             hours: cloud_render::estimated_hours(characters as f64 / 14.0, model),
+            // The voices of the episode and its text (estimate).
+            upload_bytes: voices.len() as u64 * 100_000_000 + characters as u64,
             model_gb: cloud_render::model_gb(model),
             model_size: model,
             rental,

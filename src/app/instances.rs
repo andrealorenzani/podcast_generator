@@ -400,7 +400,13 @@ impl App {
                         engines: app.engines.as_ref(),
                     }
                     .resume(record, job)?;
-                    app.remember_speed(done)
+                    // The record does not name the GPU: the last rental confirmed is this one.
+                    let gpu = app
+                        .config
+                        .get()
+                        .last_rental
+                        .map_or_else(|| "unknown".to_string(), |l| l.gpu_name);
+                    app.remember_speed(done, &gpu)
                 }),
             ),
             Task::Render { episode, title } => self.jobs.revive(

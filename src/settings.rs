@@ -81,8 +81,46 @@ pub struct Config {
     pub pronunciations: PronunciationLists,
     /// The owner has read that rented machines receive his recordings or voices.
     pub upload_notice_accepted: bool,
-    /// GPU hours per epoch and hour of audio, as the last training measured it.
+    /// The old single speed of 0.4.0 (any GPU). Read as a fallback until a training
+    /// writes [`Config::training_speed`]; never written again.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub training_hours_per_epoch: Option<f64>,
+    /// GPU hours per epoch and hour of audio, as the last training measured it, with the
+    /// GPU model it was measured on.
+    pub training_speed: Option<TrainingSpeed>,
+    /// What the owner rented last: the starting point of the next form.
+    pub last_rental: Option<LastRental>,
+}
+
+/// The speed measured by a finished training, on one GPU model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrainingSpeed {
+    pub gpu: String,
+    pub hours_per_epoch: f64,
+}
+
+/// The choices of the last rental the owner confirmed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastRental {
+    pub provider: crate::providers::ProviderKind,
+    pub gpu_name: String,
+    pub disk_gb: u32,
+    pub max_hours: f64,
+    pub wait_hours: f64,
+}
+
+impl Config {
+    /// The measured speed that applies to `gpu`: the one measured on the same GPU model,
+    /// else the old 0.4.0 value (which knew no GPU) until a training measures again.
+    pub fn speed_for(&self, gpu: Option<&str>) -> Option<f64> {
+        match (&self.training_speed, gpu) {
+            (Some(speed), Some(gpu)) if speed.gpu.eq_ignore_ascii_case(gpu) => {
+                Some(speed.hours_per_epoch)
+            }
+            (Some(_), _) => None,
+            (None, _) => self.training_hours_per_epoch,
+        }
+    }
 }
 
 /// The settings the Settings popup can change.

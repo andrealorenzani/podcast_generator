@@ -12,7 +12,26 @@ use super::rent::{self, Action, Panel};
 use super::util::{items, num, text};
 use crate::training::TrainingInput;
 
+/// Said when the owner hovers the speech model.
+pub const MODEL_HOVER: &str = "The size of the speech model. 1.7B sounds better and takes more \
+time and money (more GPU memory and a longer training); 0.6B is faster and cheaper. The voice keeps \
+this size: it cannot be changed after the training.";
+/// Said when the owner hovers the batch size.
+pub const BATCH_HOVER: &str = "How many clips are learned together. A larger batch is a little \
+faster, so it lowers time and cost slightly, but needs more GPU memory: too large and the job fails.";
+/// Said when the owner hovers the learning rate.
+pub const RATE_HOVER: &str = "How much each step changes the model. A higher value learns faster \
+but can spoil the voice; a lower one is safer but needs more passes, so more time and cost. Keep \
+the default unless you know why.";
+/// The batch sizes and learning rates offered; empty is the default.
+const BATCHES: [&str; 5] = ["1", "2", "4", "8", "16"];
+const RATES: [&str; 4] = ["0.000001", "0.000002", "0.000005", "0.00001"];
+
 pub struct State {
+    /// Where the line of options (passes, languages, trial) was drawn, and the line of
+    /// the model and the advanced options, in the last frame.
+    pub options_line: Option<egui::Rect>,
+    pub model_line: Option<egui::Rect>,
     pub detail: String,
     pub italian: bool,
     pub english: bool,
@@ -30,6 +49,8 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         State {
+            options_line: None,
+            model_line: None,
             detail: "standard".into(),
             italian: true,
             english: true,
@@ -66,14 +87,23 @@ impl State {
     /// The answers as the application reads them.
     pub fn input(&self, with_offer: bool) -> crate::error::Result<TrainingInput> {
         use super::util::parse_number;
+        let whole = |label: &str, text: &str| -> crate::error::Result<Option<u32>> {
+            match parse_number(label, text)? {
+                Some(n) if n.fract() == 0.0 && (0.0..=1e6).contains(&n) => Ok(Some(n as u32)),
+                Some(_) => Err(crate::error::invalid(format!(
+                    "{label} must be a whole number"
+                ))),
+                None => Ok(None),
+            }
+        };
         let mut value = self.panel.input(with_offer)?;
         let extra = json!({
             "detail": self.detail,
             "languages": self.languages(),
             "trial": self.trial,
-            "checkpoints": parse_number("Checkpoints", &self.checkpoints)?,
+            "checkpoints": whole("Checkpoints", &self.checkpoints)?,
             "model_size": (!self.model.is_empty()).then_some(self.model.clone()),
-            "batch_size": parse_number("Batch size", &self.batch)?,
+            "batch_size": whole("Batch size", &self.batch)?,
             "learning_rate": parse_number("Learning rate", &self.rate)?,
         });
         if let (Value::Object(base), Value::Object(more)) = (&mut value, extra) {
@@ -127,6 +157,25 @@ impl Studio {
             let offers = serde_json::to_value(app.training_offers(set, &input)?)?;
             Ok(Box::new(move |s: &mut Studio| {
                 s.training.panel.set_offers(offers)
+            }))
+        });
+    }
+
+    /// Check costs: the time and cost of the job on the offer the form starts from. It
+    /// asks the providers for their offers and rents nothing.
+    pub fn check_costs_for_training(&mut self) {
+        self.training.panel.check = None;
+        if !self.check_recordings() {
+            return;
+        }
+        let Some(set) = self.voices.voice else { return };
+        let Some(input) = self.attempt(self.training.input(false)) else {
+            return;
+        };
+        self.spawn(move |app| {
+            let check = serde_json::to_value(app.check_costs_training(set, &input)?)?;
+            Ok(Box::new(move |s: &mut Studio| {
+                s.training.panel.set_check(check)
             }))
         });
     }
@@ -204,35 +253,41 @@ impl Studio {
         let mut changed = false;
         ui.group(|ui| {
             ui.strong("The training");
-            egui::ComboBox::from_id_salt("train-detail")
-                .selected_text(match t.detail.as_str() {
-                    "quick" => "Quick (3 passes)",
-                    "detailed" => "Detailed (10 passes)",
-                    "maximum" => "Maximum (15 passes)",
-                    _ => "Standard (6 passes)",
-                })
-                .show_ui(ui, |ui| {
-                    for (v, l) in [
-                        ("quick", "Quick (3 passes)"),
-                        ("standard", "Standard (6 passes)"),
-                        ("detailed", "Detailed (10 passes)"),
-                        ("maximum", "Maximum (15 passes)"),
-                    ] {
-                        changed |= ui.selectable_value(&mut t.detail, v.into(), l).changed();
-                    }
-                });
-            ui.weak("More passes can sound closer to your voice, and take longer and cost more. The time and price of each are listed with the offers.");
-            changed |= ui.checkbox(&mut t.italian, "Italian").changed();
-            changed |= ui.checkbox(&mut t.english, "English").changed();
-            ui.weak("Only the chosen languages are uploaded and trained. Fewer recordings mean a shorter, cheaper training.");
-            changed |= ui.checkbox(&mut t.trial, "Only a short trial (a few clips, one pass)").changed();
-            ui.weak("A trial costs little and checks the whole chain, up to the voice speaking on this laptop. It does not give a voice to keep.");
-            ui.horizontal(|ui| {
-                ui.label("Checkpoints to compare by ear");
-                changed |= ui.add(egui::TextEdit::singleline(&mut t.checkpoints).hint_text("2").desired_width(50.0)).changed();
+            // One line: the passes, the languages and the short trial, each with its default.
+            let line = ui.horizontal(|ui| {
+                ui.label("Passes");
+                egui::ComboBox::from_id_salt("train-detail")
+                    .selected_text(match t.detail.as_str() {
+                        "quick" => "Quick (3 passes)",
+                        "detailed" => "Detailed (10 passes)",
+                        "maximum" => "Maximum (15 passes)",
+                        _ => "Standard (6 passes)",
+                    })
+                    .show_ui(ui, |ui| {
+                        for (v, l) in [
+                            ("quick", "Quick (3 passes)"),
+                            ("standard", "Standard (6 passes)"),
+                            ("detailed", "Detailed (10 passes)"),
+                            ("maximum", "Maximum (15 passes)"),
+                        ] {
+                            changed |= ui.selectable_value(&mut t.detail, v.into(), l).changed();
+                        }
+                    })
+                    .response
+                    .on_hover_text("More passes can sound closer to your voice, and take longer and cost more.");
+                ui.separator();
+                changed |= ui.checkbox(&mut t.italian, "Italian").changed();
+                changed |= ui.checkbox(&mut t.english, "English").changed();
+                ui.separator();
+                changed |= ui
+                    .checkbox(&mut t.trial, "Short trial run")
+                    .on_hover_text("A few clips and one pass: it costs little and checks the whole chain, up to the voice speaking on this laptop. It does not give a voice to keep.")
+                    .changed();
             });
-            ui.weak("From 1 to 5. More give you more to choose from and a longer download.");
-            ui.horizontal(|ui| {
+            t.options_line = Some(line.response.rect);
+            ui.weak("Only the chosen languages are uploaded and trained: fewer recordings mean a shorter, cheaper training.");
+            // One line: the speech model and the two advanced options, each with a hover text.
+            let line = ui.horizontal(|ui| {
                 ui.label("Speech model");
                 egui::ComboBox::from_id_salt("train-model")
                     .selected_text(match t.model.as_str() {
@@ -244,20 +299,19 @@ impl Studio {
                         for (v, l) in [("", "As in Settings"), ("1.7B", "1.7B (better, needs more time)"), ("0.6B", "0.6B (faster and cheaper)")] {
                             changed |= ui.selectable_value(&mut t.model, v.into(), l).changed();
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(MODEL_HOVER);
+                ui.label("Batch size");
+                changed |= small_choice(ui, "train-batch", &mut t.batch, &BATCHES, "2").on_hover_text(BATCH_HOVER).changed();
+                ui.label("Learning rate");
+                changed |= small_choice(ui, "train-rate", &mut t.rate, &RATES, "0.000002").on_hover_text(RATE_HOVER).changed();
             });
-            ui.weak("The voice keeps this size: it cannot be changed after the training.");
-            ui.collapsing("Advanced", |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Batch size");
-                    changed |= ui.add(egui::TextEdit::singleline(&mut t.batch).hint_text("2").desired_width(50.0)).changed();
-                });
-                ui.weak("Clips learned together. Larger is a little faster and needs more GPU memory.");
-                ui.horizontal(|ui| {
-                    ui.label("Learning rate");
-                    changed |= ui.add(egui::TextEdit::singleline(&mut t.rate).hint_text("0.000002").desired_width(90.0)).changed();
-                });
-                ui.weak("How much each step changes the model. Keep the default unless you know why.");
+            t.model_line = Some(line.response.rect);
+            ui.horizontal(|ui| {
+                ui.label("Checkpoints to compare by ear");
+                changed |= ui.add(egui::TextEdit::singleline(&mut t.checkpoints).hint_text("2").desired_width(50.0)).changed();
+                ui.weak("From 1 to 5. More give you more to choose from and a longer download.");
             });
         });
         ui.group(|ui| {
@@ -273,10 +327,18 @@ impl Studio {
             if ui.button("Check the recordings").clicked() {
                 self.check_recordings();
             }
+            if ui
+                .button("Check costs")
+                .on_hover_text("The time and cost to expect, before anything is rented.")
+                .clicked()
+            {
+                self.check_costs_for_training();
+            }
             if ui.button("Show offers and cost").clicked() {
                 self.show_training_offers();
             }
         });
+        rent::draw_check(ui, &self.training.panel);
         if let Some(report) = self.training.report.clone() {
             ui.label(format!(
                 "{} good clips, {:.1} minutes, {} kept for comparison.",
@@ -358,4 +420,35 @@ impl Studio {
             self.choose_checkpoint(&name);
         }
     }
+}
+
+/// A dropdown of fixed values; empty is the default, shown as a hint.
+fn small_choice(
+    ui: &mut egui::Ui,
+    id: &str,
+    value: &mut String,
+    options: &[&str],
+    default: &str,
+) -> egui::Response {
+    let shown = if value.is_empty() {
+        format!("default ({default})")
+    } else {
+        value.clone()
+    };
+    let mut changed = false;
+    let mut response = egui::ComboBox::from_id_salt(id)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            changed |= ui
+                .selectable_value(value, String::new(), format!("default ({default})"))
+                .changed();
+            for o in options {
+                changed |= ui.selectable_value(value, (*o).to_string(), *o).changed();
+            }
+        })
+        .response;
+    if changed {
+        response.mark_changed();
+    }
+    response
 }

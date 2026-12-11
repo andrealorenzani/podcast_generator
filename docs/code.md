@@ -21,7 +21,7 @@ cargo build --release
 ./target/release/podcast_generator --help     # --data-dir, --install-launcher, --version
 ```
 
-The data (recordings, voices, episodes, settings) is in `voice-podcast/` inside the
+The data (takes in `training-data/<voice name>/`, voices, episodes, settings) is in `voice-podcast/` inside the
 user's data folder (`~/.local/share` on Linux). Installing the speech software from
 Settings works on Linux x86_64 and macOS on Apple silicon; not yet on Windows.
 The app refuses a data folder inside a project folder (one with `.git`), so recordings
@@ -29,6 +29,9 @@ and the provider keys cannot end up in a repository. On Linux the app writes its
 entry in the applications menu (`voice-podcast.desktop`) when it is missing or the
 program moved; the macOS bundle and the Windows shortcut come from the CI build
 (unsigned, not tried on a real machine).
+From 0.5.0 the takes of 0.4.0 (`recordings/<id>/`) move once, at the first start, to
+`training-data/<voice name>/` (a rename, never a copy or a delete); back up the data
+folder before that first start.
 
 ## Test
 
@@ -51,7 +54,7 @@ Not covered by tests, and to be tried on real hardware: the speech models themse
 the Python training and rendering scripts, the speech recogniser for imported
 recordings, the live services of Vast.ai, GPU.ai, Packet.ai and RunPod (including the
 timers that destroy a machine; the three newer adapters follow the public API pages
-and are marked as unverified), a real sound card and window, and the sleep blocking on
+and are marked as unverified), a real sound card (the microphone rule on ALSA virtual entries) and window, the layout of the recording and training screens, and the sleep blocking on
 macOS and Windows.
 
 ## Conventions

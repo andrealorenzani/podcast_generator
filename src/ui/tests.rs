@@ -349,7 +349,6 @@ fn recording_screen_shows_meter_and_missing_minutes() {
             .as_deref()
             .is_some_and(|m| !m.is_empty())
     );
-    assert!(super::voices::lacking(1.0, 5.0).contains("4"));
     // Record one sentence with the fake microphone: the meter moves and the take is kept.
     r.studio.toggle_recording();
     r.studio.read_level();
@@ -473,26 +472,49 @@ fn import_over_512_mib_refused() {
     );
 }
 
-// covers: REQ-117, REQ-118
+// covers: REQ-117
 #[test]
-fn open_script_uses_uuid_path_only() {
+fn script_document_written_at_voice_creation() {
     let mut r = rig();
     r.studio.open_voices();
+    // A name that is not a safe folder name is refused: nothing is created.
     r.studio.voices.new_voice.name = "../../etc/Andrea".into();
+    r.studio.create_voice();
+    assert!(r.studio.voices.voice.is_none());
+    assert!(r.studio.app.recordings().unwrap().is_empty());
+    r.studio.voices.new_voice.name = "Andrea".into();
     r.studio.create_voice();
     frame(&mut r.studio);
     let set = r.studio.voices.voice.unwrap();
-    r.studio.open_script();
-    let opened = r.fakes.system.opened();
-    assert_eq!(opened.len(), 1);
-    // The path holds the identifier of the voice and never the name typed by the owner.
-    let path = opened[0].to_string_lossy().to_string();
-    assert!(
-        path.contains(&set.to_string()) && path.ends_with("script.md"),
-        "{path}"
-    );
-    assert!(!path.contains("etc/Andrea") && !path.contains(".."));
+    let file = crate::recording::script_doc::path(&r.studio.app.data, set);
+    let body = std::fs::read_to_string(&file).unwrap();
+    // One markdown document with both languages, inside the folder named with the voice.
+    assert!(body.contains("## Italiano") && body.contains("## English") && body.contains("\n# "));
+    assert!(file.starts_with(r.studio.app.data.training_data().join("Andrea")));
+    // The document is not shown in the recording step any more, and nothing opens it.
+    assert!(r.fakes.system.opened().is_empty());
     assert!(r.studio.voices.script.is_some());
+}
+
+// covers: REQ-118, REQ-127
+#[test]
+fn external_download_uses_chosen_path() {
+    let mut r = rig();
+    r.studio.open_voices();
+    r.studio.voices.new_voice.name = "Andrea".into();
+    r.studio.create_voice();
+    let set = r.studio.voices.voice.unwrap();
+    let target = r.studio.app.data.root().join("chosen").join("my-script.md");
+    r.studio.download_script_to(target.clone());
+    let copy = std::fs::read_to_string(&target).unwrap();
+    let original =
+        std::fs::read_to_string(crate::recording::script_doc::path(&r.studio.app.data, set))
+            .unwrap();
+    assert_eq!(copy, original);
+    assert!(r.fakes.system.opened().is_empty());
+    // The save dialog is the one asked for the download.
+    r.studio.choose(super::Pick::DownloadScript);
+    assert!(r.studio.pick_is(&super::Pick::DownloadScript));
 }
 
 // covers: REQ-118, REQ-119
@@ -519,7 +541,7 @@ fn script_document_not_overwritten_without_confirmation() {
     );
     // Opening or drawing never rewrites it; writing again asks first.
     frame(&mut r.studio);
-    r.studio.open_script();
+    r.studio.app.voice_script(set).unwrap();
     assert!(
         std::fs::read_to_string(&file)
             .unwrap()
@@ -573,6 +595,19 @@ fn training_popup_lists_every_question_with_default() {
     r.studio.show_training_offers();
     settle(&mut r.studio);
     frame(&mut r.studio);
+    // The dropdowns are filled by the offers; one provider and one GPU model leave no
+    // choice, so those fields are read-only.
+    let choices = r.studio.training.panel.choices.clone().unwrap();
+    assert_eq!(choices["provider"]["read_only"], "provider decides: gpuai");
+    assert_eq!(choices["max_hours"]["source"], "app");
+    // Check costs: an estimate with its parts, and nothing rented.
+    r.studio.check_costs_for_training();
+    settle(&mut r.studio);
+    let check = r.studio.training.panel.check.clone().unwrap();
+    assert!(check["forecast"]["hours"].as_f64().unwrap() > 0.0);
+    assert_eq!(check["forecast"]["basis"], "assumed");
+    assert_eq!(r.fakes.cloud.created(), 0);
+    frame(&mut r.studio);
     r.studio.price_training();
     settle(&mut r.studio);
     frame(&mut r.studio);
@@ -604,7 +639,7 @@ fn training_popup_lists_every_question_with_default() {
     frame(&mut r.studio);
 }
 
-// covers: REQ-106
+// covers: REQ-106, REQ-132, REQ-095
 #[test]
 fn render_popup_shows_window_and_worst_case() {
     let mut r = rig();
@@ -630,6 +665,18 @@ fn render_popup_shows_window_and_worst_case() {
     }]);
     r.studio.open_encode();
     r.studio.encode.cloud = true;
+    frame(&mut r.studio);
+    // The same rental options as the training, with Check costs; nothing is rented.
+    r.studio.check_costs_for_render();
+    settle(&mut r.studio);
+    let check = r.studio.encode.panel.check.clone().unwrap();
+    assert!(check["forecast"]["parts"]["upload"].as_f64().unwrap() > 0.0);
+    assert_eq!(
+        r.studio.encode.panel.choices.as_ref().unwrap()["gpu_name"]["options"][0],
+        "RTX 3090"
+    );
+    assert_eq!(r.fakes.cloud.created(), 0);
+    frame(&mut r.studio);
     r.studio.show_render_offers();
     settle(&mut r.studio);
     r.studio.price_render();
@@ -731,4 +778,206 @@ fn the_window_has_the_editor_the_actor_bar_the_status_line_and_the_sidebar() {
         a.status.min.y > a.bar.max.y && a.status.max.y <= 900.0,
         "{a:?}"
     );
+}
+
+fn voice_with_takes(r: &mut Rig, count: usize) -> Uuid {
+    r.studio.open_voices();
+    r.studio.voices.new_voice.name = "Andrea".into();
+    r.studio.create_voice();
+    let set = r.studio.voices.voice.unwrap();
+    let audio = speech(5.0, 0.35, 48_000);
+    let sentences = crate::recording::scripts::sentences(crate::text::Language::It);
+    for s in sentences.iter().take(count) {
+        crate::recording::save_take(
+            &r.studio.app.data,
+            set,
+            crate::text::Language::It,
+            &s.id,
+            &audio,
+        )
+        .unwrap();
+    }
+    r.studio.refresh();
+    r.studio.voices.sentences.clear();
+    r.studio.load_sentences();
+    set
+}
+
+// covers: REQ-020, REQ-124, REQ-125, REQ-126
+#[test]
+fn recording_screen_shows_bar_style_row_and_panel() {
+    let mut r = rig();
+    voice_with_takes(&mut r, 3);
+    frame(&mut r.studio);
+    let step = r.studio.voices.step.clone().unwrap();
+    // The bar counts the sentences of the language; the style row has one entry per style.
+    assert_eq!(step["completion"]["bar"]["recorded"], json!(3));
+    assert_eq!(
+        items(&step["completion"]["styles"]).len(),
+        crate::recording::scripts::styles().len()
+    );
+    assert!(
+        items(&step["completion"]["styles"])
+            .iter()
+            .all(|s| text(s, "state") == "red")
+    );
+    // Resume: the panel shows the first sentence without a take.
+    assert_eq!(r.studio.voices.position, 3);
+    assert!(r.studio.voices.histogram.is_none());
+    // A sentence with a take shows its histogram beside the text.
+    r.studio.move_sentence(-1);
+    assert!(r.studio.voices.histogram.is_some());
+    frame(&mut r.studio);
+    // Choosing a style outlines it and moves to its first missing sentence.
+    let style = text(&items(&step["completion"]["styles"])[1], "style").to_string();
+    r.studio.voices.style = style.clone();
+    r.studio.go_to_style();
+    assert_eq!(text(r.studio.voices.sentence().unwrap(), "style"), style);
+    assert!(r.studio.voices.sentence().unwrap()["take"].is_null());
+    frame(&mut r.studio);
+    // Recording a take recomputes the bar once.
+    r.studio.toggle_recording();
+    r.studio.toggle_recording();
+    settle(&mut r.studio);
+    assert!(!r.studio.voices.sentence().unwrap()["take"].is_null());
+    assert!(r.studio.voices.histogram.is_some());
+    assert!(super::record::state_colour("green") != super::record::state_colour("red"));
+    // The microphone list is the one of the fake sound card, in use.
+    assert_eq!(r.studio.voices.device, "USB card");
+}
+
+// covers: REQ-127, REQ-118
+#[test]
+fn record_externally_offers_download_only() {
+    let mut r = rig();
+    voice_with_takes(&mut r, 1);
+    frame(&mut r.studio);
+    // The script is read and checked for the section, but the old open action is gone and
+    // the owner chooses where to put the copy.
+    assert!(r.studio.voices.script.is_some());
+    r.studio.choose(Pick::DownloadScript);
+    assert!(r.studio.pick_is(&Pick::DownloadScript));
+    r.studio.choose(Pick::ImportAudio);
+    assert!(r.studio.pick_is(&Pick::ImportAudio));
+    assert!(r.fakes.system.opened().is_empty());
+}
+
+// covers: REQ-122
+#[test]
+fn rename_and_delete_voice_from_the_recording_step() {
+    let mut r = rig();
+    let set = voice_with_takes(&mut r, 2);
+    r.studio.voices.rename = "Bea".into();
+    r.studio.rename_voice();
+    frame(&mut r.studio);
+    assert_eq!(text(r.studio.recording_view().unwrap(), "name"), "Bea");
+    r.studio.voices.rename = "no good".into();
+    r.studio.rename_voice();
+    assert_eq!(text(r.studio.recording_view().unwrap(), "name"), "Bea");
+    // Delete the voice: its takes stay, listed as takes without a voice.
+    r.studio.delete_recording(set);
+    frame(&mut r.studio);
+    let orphans = items(&r.studio.overview["training_data"]["orphans"]).to_vec();
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(orphans[0]["takes"], json!(2));
+    r.studio.delete_takes(set);
+    frame(&mut r.studio);
+    assert!(items(&r.studio.overview["training_data"]["orphans"]).is_empty());
+}
+
+// covers: REQ-133
+#[test]
+fn save_text_writes_current_format_and_keeps_buffer() {
+    let mut r = rig();
+    frame(&mut r.studio);
+    r.studio.edit.text = "Andrea: Hello.\n".into();
+    let before = r.studio.edit.text.clone();
+    let target = r.studio.app.data.root().join("saved.txt");
+    r.studio.choose(Pick::SaveText);
+    assert!(r.studio.pick_is(&Pick::SaveText));
+    r.studio.picked(target.clone());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), before);
+    assert_eq!(r.studio.edit.text, before);
+}
+
+// covers: REQ-134
+#[test]
+fn a_format_change_rewrites_the_text_or_shows_the_problem() {
+    let mut r = rig();
+    frame(&mut r.studio);
+    let actor = items(&r.studio.overview["actors"])
+        .first()
+        .map(|a| text(a, "name").to_string())
+        .unwrap_or_else(|| "Andrea".into());
+    r.studio.edit.format = "plain".into();
+    r.studio.edit.text = format!("{actor}: Hello there.\n");
+    let changed = r.studio.edit.change_format(&r.studio.app, "xml");
+    // With no such actor configured the text may be refused; with one it is rewritten.
+    match changed {
+        Ok(rewritten) => {
+            assert!(rewritten);
+            assert!(r.studio.edit.text.starts_with("<discussion>"));
+            assert_eq!(r.studio.edit.format, "xml");
+        }
+        Err(problems) => {
+            assert!(!problems.is_empty());
+            assert!(r.studio.edit.text.starts_with(&actor));
+            assert_eq!(r.studio.edit.format, "plain");
+        }
+    }
+    // "Detect" never rewrites.
+    let text_now = r.studio.edit.text.clone();
+    assert_eq!(
+        r.studio.edit.change_format(&r.studio.app, "auto"),
+        Ok(false)
+    );
+    assert_eq!(r.studio.edit.text, text_now);
+}
+
+// covers: REQ-128
+#[test]
+fn training_popup_has_one_line_of_options() {
+    let mut r = rig();
+    ready_set(&r.studio.app.data);
+    r.studio.open_voices();
+    r.studio.voices.tab = super::voices::Tab::Send;
+    frame(&mut r.studio);
+    let row = r.studio.ctx.global_style().spacing.interact_size.y;
+    let line = r.studio.training.options_line.expect("the line was drawn");
+    // The passes, the languages and the trial share one row; each has its default.
+    assert!(line.height() <= row * 1.6, "{line:?}");
+    let t = &r.studio.training;
+    assert_eq!(t.detail, "standard");
+    assert!(t.italian && t.english && !t.trial);
+}
+
+// covers: REQ-129
+#[test]
+fn advanced_options_have_hover_text() {
+    let mut r = rig();
+    ready_set(&r.studio.app.data);
+    r.studio.open_voices();
+    r.studio.voices.tab = super::voices::Tab::Send;
+    frame(&mut r.studio);
+    let row = r.studio.ctx.global_style().spacing.interact_size.y;
+    let line = r.studio.training.model_line.expect("the line was drawn");
+    assert!(line.height() <= row * 1.6, "{line:?}");
+    // Each says what its value means and how it changes time and cost.
+    for hover in [
+        super::training::MODEL_HOVER,
+        super::training::BATCH_HOVER,
+        super::training::RATE_HOVER,
+    ] {
+        assert!(
+            hover.contains("time") || hover.contains("faster"),
+            "{hover}"
+        );
+        assert!(hover.contains("cost") || hover.contains("money"), "{hover}");
+    }
+    // Batch size and learning rate are chosen from a list: empty is the default.
+    assert!(r.studio.training.input(false).is_ok());
+    r.studio.training.batch = "4".into();
+    r.studio.training.rate = "0.000005".into();
+    let input = r.studio.training.input(false).unwrap();
+    assert_eq!(input.batch_size, Some(4));
 }

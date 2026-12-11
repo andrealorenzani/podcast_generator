@@ -233,7 +233,7 @@ fn the_launcher_opens_the_program_without_a_terminal() {
 #[test]
 fn sentences_are_recorded_one_at_a_time_from_the_chosen_channel() {
     let (_tmp, app, fakes) = setup();
-    assert_eq!(app.devices().unwrap()[0].name, "USB card");
+    assert_eq!(app.devices().unwrap().devices[0].name, "USB card");
     let set = app.create_recording("Me", true, None).unwrap();
     let first = app.sentences(set.id, Language::It).unwrap().remove(0);
     assert!(first.take.is_none());
@@ -442,7 +442,7 @@ fn recording_count(app: &App, set: Uuid) -> usize {
         .count()
 }
 
-// covers: REQ-081, REQ-082, REQ-083, REQ-080, REQ-084, REQ-095
+// covers: REQ-081, REQ-082, REQ-083, REQ-080, REQ-084, REQ-095, REQ-131, REQ-132
 #[test]
 fn a_half_done_episode_can_be_finished_in_the_cloud() {
     let (_tmp, app, fakes) = setup_with(|p| p.engines = Arc::new(FakeEngines::failing_after(3)));
@@ -468,6 +468,13 @@ fn a_half_done_episode_can_be_finished_in_the_cloud() {
     assert_eq!(offers.selected.map(|o| o.id), Some(10));
     assert!(offers.estimated_hours > 0.0 && offers.offers[0].estimated_total > 0.0);
     assert_eq!(fakes.cloud.created(), 0);
+    // Check costs for the render gives the same dropdowns and a forecast, and rents nothing.
+    let check = app.check_costs_render(id, &RentalInput::default()).unwrap();
+    assert_eq!(fakes.cloud.created(), 0);
+    assert!(check.forecast.parts.setup > 0.0 && check.forecast.parts.upload > 0.0);
+    assert_eq!(check.forecast.parts.download, 0.0);
+    assert_eq!(check.choices.gpu_name.options, ["RTX 3090"]);
+    assert_eq!(offers.choices, check.choices);
     let choice = RentalInput {
         offer_id: Some(11),
         disk_gb: Some(60),

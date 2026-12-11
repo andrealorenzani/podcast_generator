@@ -14,8 +14,8 @@ use egui::{Color32, FontId, Stroke, TextBuffer};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::Studio;
 use super::util::{actor_colour, duration, items, num, text};
+use super::{Pick, Studio};
 use crate::app::App;
 use crate::episode::EpisodeChange;
 use crate::text::{Format, Language};
@@ -142,6 +142,35 @@ impl Edit {
         self.parsed = Some(value);
         let actors = serde_json::to_value(app.config.get().actors).unwrap_or(Value::Null);
         self.restyle(&actors);
+    }
+
+    /// Picks a format. A text that is read in another format is rewritten into the new one
+    /// in one step (the editor's undo takes it back); if it cannot be read, nothing is
+    /// changed and the problems are returned. `auto` never rewrites.
+    pub fn change_format(&mut self, app: &App, to: &str) -> Result<bool, Vec<String>> {
+        let Some(new) = format_choice(to) else {
+            self.format = to.to_string();
+            return Ok(false);
+        };
+        if self.parsed_stale() {
+            self.read(app);
+        }
+        let from = self.format_or_detected();
+        if from == new || self.text.trim().is_empty() {
+            self.format = to.to_string();
+            return Ok(false);
+        }
+        match app.reformat_text(&self.text, from, new) {
+            Ok(text) => {
+                self.text = text;
+                self.format = to.to_string();
+                Ok(true)
+            }
+            Err(problems) => Err(problems
+                .into_iter()
+                .map(|d| format!("Line {}: {}", d.line, d.message))
+                .collect()),
+        }
     }
 
     /// Works out the colour and the marks of every line.
@@ -307,6 +336,15 @@ pub fn layout(
 
 impl Studio {
     /// Opens an episode, saving the one that was open.
+    /// Writes the text in the editor, as it is (in the current format), to the file
+    /// chosen in the save dialog. The editor is not changed.
+    pub fn save_text_to(&mut self, path: std::path::PathBuf) {
+        let done = self.app.save_text_file(&path, &self.edit.text);
+        if let Some(path) = self.attempt(done) {
+            self.say(format!("Saved: {}", path.display()));
+        }
+    }
+
     pub fn open_episode(&mut self, id: Uuid) {
         self.edit.save(&self.app);
         let Some(opened) = self.attempt(self.app.episode_text(id)) else {
@@ -427,6 +465,7 @@ impl Studio {
                         .changed();
                 });
             ui.label("Format");
+            let mut picked: Option<&str> = None;
             egui::ComboBox::from_id_salt("format")
                 .selected_text(match self.edit.format.as_str() {
                     "plain" => "Plain text",
@@ -441,11 +480,29 @@ impl Studio {
                         ("yaml", "YAML"),
                         ("xml", "XML"),
                     ] {
-                        changed |= ui
-                            .selectable_value(&mut self.edit.format, value.into(), label)
-                            .changed();
+                        if ui
+                            .selectable_label(self.edit.format == value, label)
+                            .clicked()
+                            && self.edit.format != value
+                        {
+                            picked = Some(value);
+                        }
                     }
                 });
+            if let Some(value) = picked {
+                match self.edit.change_format(&self.app, value) {
+                    Ok(_) => changed = true,
+                    Err(problems) => {
+                        self.say(format!(
+                            "The text was not changed. Fix this first: {}",
+                            problems.join(" ")
+                        ));
+                    }
+                }
+            }
+            if ui.button("Save text").clicked() {
+                self.choose(Pick::SaveText);
+            }
             if changed {
                 self.edit.touch();
                 self.edit.read(&self.app);

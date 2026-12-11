@@ -36,6 +36,13 @@ Back to the [architecture overview](architecture.md). Requirements: REQ-001 (nat
 - The app never overwrites an edited file without asking; "rebuild from the built-in script" is a separate action with confirmation.
 - The document is plain text; it is not rendered as HTML and no link or image in it is followed.
 
+## Recording, forms and text (0.5.0, planned)
+
+- Recording step, forms, Check costs and text saving are designed in [recording and training data](architecture-recording.md).
+- Save text and the format change use the save dialog of `egui-file-dialog` (save mode) and pure `text` functions; the editor buffer is changed only by a format change (one undoable edit).
+- Dropdowns of the rental and training forms come from the `app` choice model; every value shown is one the provider gave or one of the app's fixed lists.
+- The script document is downloaded with a save dialog; the 0.4.0 "open" button is removed in 0.5.0.
+
 ## Start-up and platform
 
 - No port is opened, no browser is started. The window opens at once.

@@ -22,6 +22,7 @@ use crate::engine::{EngineFactory, Transcriber, TtsEngine, VoiceSpec};
 use crate::error::{Result, failed, invalid};
 use crate::jobs::Monitor;
 use crate::python_env::{Downloader, UvRelease};
+use crate::recording::device::Listing;
 use crate::recording::{self, Capture, Device, RecordingSet};
 use crate::rental::Timing;
 use crate::secrets::{Keyring, Secret};
@@ -342,11 +343,16 @@ impl FakeCapture {
 }
 
 impl Capture for FakeCapture {
-    fn devices(&self) -> Result<Vec<Device>> {
-        Ok(vec![Device {
-            name: "USB card".into(),
-            channels: 2,
-        }])
+    fn devices(&self) -> Result<Listing> {
+        Ok(Listing {
+            devices: vec![Device {
+                name: "USB card".into(),
+                channels: 2,
+                default: true,
+            }],
+            note: None,
+            hidden: Vec::new(),
+        })
     }
     fn open(
         &self,

@@ -12,16 +12,16 @@ Back to the [architecture overview](architecture.md). Requirement IDs (REQ-NNN) 
 | `store` | Data folder, paths, atomic JSON writes, permissions, IDs | REQ-034, REQ-036, REQ-073 |
 | `secrets` | Four provider keys (Vast.ai, GPU.ai, Packet.ai, RunPod): keyring, else `0600` file inside the data folder (refused inside a git project); redacting type | REQ-002, REQ-016, REQ-093, REQ-114 |
 | `settings` | Limits, credit reminder, dependency and disk checks, pronunciation lists | REQ-003, REQ-004, REQ-011, REQ-071 |
-| `text` | Format detection; plain, YAML-layout and XML parsers into turns and diagnostics; overlap and interruption marks (0.3.0); normalisation; sentence split | REQ-042..050, REQ-071, REQ-072, REQ-096, REQ-098 |
+| `text` | Format detection; plain, YAML-layout and XML parsers into turns and diagnostics; overlap and interruption marks (0.3.0); normalisation; sentence split; 0.5.0: `render` to any format and `reformat` (refuses on errors) | REQ-042..050, REQ-071, REQ-072, REQ-096, REQ-098, REQ-133, REQ-134 |
 | `actors` | Up to 5 actors, name rules, voice model or description, rename plan | REQ-051, REQ-060..063 |
-| `audio` | WAV read and write, MP3 decode, resampling, clip checks, cut at pauses, loudness, timeline with overlaps and interruptions, joining with pauses, MP3 export, disclosure note | REQ-022, REQ-024, REQ-026, REQ-074..076, REQ-079, REQ-096, REQ-097, REQ-099, REQ-100 |
+| `audio` | WAV read and write, MP3 decode, resampling, clip checks, cut at pauses, loudness, timeline with overlaps and interruptions, joining with pauses, MP3 export, disclosure note; 0.5.0: level histogram of a take | REQ-022, REQ-024, REQ-026, REQ-074..076, REQ-079, REQ-096, REQ-097, REQ-099, REQ-100, REQ-126 |
 | `imports` | Chosen recordings copied under UUIDs (magic-byte check, 512 MiB cap, streamed), decoded, cut, matched to sentences by transcript, missing-material list | REQ-099..101 |
-| `recording` | Capture from the chosen audio card and channel (`cpal`), level meter, takes streamed to disk and repaired after a crash, emotion script packs, minutes per style; `script_doc`: the markdown script (0.4.0) | REQ-020..024, REQ-085..087, REQ-117..119 |
+| `recording` | Capture from the chosen audio card and channel (`cpal`), level meter, takes streamed to disk and repaired after a crash, emotion script packs, minutes per style; `script_doc`: the markdown script (0.4.0). 0.5.0: `folder` (training-data folders found by voice identifier, rename, one-time move), `progress` (completion bars, style colours, next sentence), microphone rule in `device` | REQ-020..024, REQ-085..087, REQ-117..127 |
 | `voices` | Saved voice folder, pinned versions, checksums, export and import, consent record, recordings kept | REQ-034..036, REQ-038, REQ-039 |
 | `python_env` | Installs `uv` (pinned), the locked laptop environment, disk check, speed check | REQ-004, REQ-005 |
 | `engine` | Trait `TtsEngine`; `ProcessEngine` talks to the laptop worker over JSON lines (also `transcribe`); a fake engine for tests | REQ-064, REQ-065, REQ-073, REQ-100 |
 | `generation` | Local episode job: sentence clips, manifest, flags and retry with another seed, one actor at a time, assembly | REQ-072..078 |
-| `cost` | Quotes, limits (price, run time, spending), ledger of estimated and billed amounts, training and render estimates; price units per provider | REQ-010, REQ-011, REQ-016, REQ-090, REQ-094, REQ-106, REQ-110 |
+| `cost` | Quotes, limits (price, run time, spending), ledger of estimated and billed amounts, training and render estimates; price units per provider; 0.5.0: `forecast` (time as a range with its parts, speed per GPU model) for Check costs | REQ-010, REQ-011, REQ-016, REQ-090, REQ-094, REQ-106, REQ-110, REQ-131 |
 | `providers` (0.4.0) | Trait `GpuProvider`, capability table (destroy timer, cost reading), offers of all keyed providers | REQ-108..112 |
 | `providers/vast` | Vast.ai REST client (offers, create, list with labels, destroy, confirm gone, charges); base URL configurable | REQ-010, REQ-012..014, REQ-091, REQ-094 |
 | `providers/runpod` (0.4.0) | RunPod REST client: catalog offers, pod create with terminate-on-exit, billing, destroy, confirm gone | REQ-109..111, REQ-114 |
@@ -47,7 +47,7 @@ Python side (files embedded in the binary with `rust-embed`, written into the da
 
 **Voice training (once per voice)**
 
-1. `recording` captures 48 kHz mono WAV takes; each take is checked (`audio`) and streamed to `recordings/` while it is recorded, so a crash loses at most the take in progress.
+1. `recording` captures 48 kHz mono WAV takes; each take is checked (`audio`) and streamed to the voice's folder under `training-data/` while it is recorded (0.5.0; `recordings/` in 0.4.0), so a crash loses at most the take in progress.
 2. `training` checks the readiness per style and language (REQ-088) and builds the clip list (3-15 s, 5% held out); problems are listed before any rental.
 3. The owner answers the training questions (preset, provider, GPU, disk, price, run time, download window, checkpoints, languages, trial run (optional); batch size and learning rate as advanced questions). `providers` lists the offers of every keyed provider; `cost` makes a quote (offer, choices, price per hour, estimated total and window, quote ID valid 10 minutes). Nothing is rented without the owner's click on that quote.
 4. `providers` creates the instance from a pinned image with the access of its provider (one-off key; Packet.ai: the owner's standing key) and the deadlines (see the start script). The instance key or the provider's own mechanism is kept only in the job file (mode `0600`), never logged, never sent to the rented machine except as the instance's own key.
@@ -76,7 +76,7 @@ Python side (files embedded in the binary with `rust-embed`, written into the da
 **Script document (0.4.0)**
 
 1. Creating a voice writes `voices/<id>/script.md` (headings per style, sentences as items).
-2. The owner edits or records from it in another application; "Reload" (or opening the recording step) reads it back through `script_doc`; errors are listed; the recording step and the training labels use the result.
+2. The owner edits or records from it in another application; "Reload" (or opening the recording step) reads it back through `script_doc`; errors are listed; the recording step and the training labels use the result. 0.5.0 (planned): the document is not shown in the recording step; it is downloaded from Record externally; the read-back is kept for labels and import matching (owner's answer Q3).
 
 **Episode, cloud (per episode, after a click)**: same as local, but `cloud_render` uploads the voice folders and the pending lines, the remote script writes clips, and they are downloaded and assembled locally. Only missing lines are rendered (REQ-082). The episode warns when local and cloud clips are mixed (REQ-083). The owner picks the offer from the list shown with its estimate (REQ-095); the voice keeps its pinned model size.
 
@@ -98,15 +98,16 @@ Python side (files embedded in the binary with `rust-embed`, written into the da
   ledger.json                          amounts reserved and billed per job and provider
   vast.key, gpuai.key, packetai.key, runpod.key   only if no keyring service exists (mode 0600), one per provider
   python/                              uv binary, laptop environment, embedded worker scripts
-  recordings/<voice-id>/<lang>/        48 kHz WAV takes (streamed, header repaired after a crash), manifest.json
-  recordings/<voice-id>/<lang>/imports/  imported files as <uuid>.wav or .mp3, their 48 kHz masters and cut clips
+  training-data/<voice name>/          (0.5.0; replaces recordings/<voice-id>/ after a one-time move) set.json (voice identifier, name)
+  training-data/<voice name>/<lang>/   48 kHz WAV takes (streamed, header repaired after a crash), takes.json
+  training-data/<voice name>/<lang>/imports/  imported files as <uuid>.wav or .mp3, their 48 kHz masters and cut clips
   voices/<voice-id>/                   checkpoint/, reference.wav, voice.json (settings, versions, consent, checksums), script.md
   episodes/<episode-id>/               episode.json, text file, clips/, out/ (WAV, MP3, notes)
   jobs/<job-id>.json                   job state (kind, provider, instance ID, label, deadlines, amounts)
   logs/                                no text of episodes, no keys
 ```
 
-Identifiers are UUIDs. Paths are never built from user text (voice and actor names are only compared, never used as paths).
+Identifiers are UUIDs. Paths are never built from user text, with one exception from 0.5.0: a training-data folder is named by its voice name, which must pass the name rules of REQ-051 first (ADR-068). Actor names are only compared, never used as paths.
 
 ## Job model
 

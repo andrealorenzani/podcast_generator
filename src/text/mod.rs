@@ -6,9 +6,12 @@
 
 pub mod normalize;
 mod plain;
+mod render;
 pub mod split;
 mod xml;
 mod yaml;
+
+pub use render::{reformat, render};
 
 use serde::{Deserialize, Serialize};
 

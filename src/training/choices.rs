@@ -165,6 +165,20 @@ pub fn model_gb(model: ModelSize) -> f64 {
     }
 }
 
+/// Hours of the setup of the machine and of the download of the results (estimates).
+pub const fn fixed_hours() -> (f64, f64) {
+    (SETUP_HOURS, DOWNLOAD_HOURS)
+}
+
+/// Hours of the training itself. `hours_per_epoch` is per hour of audio.
+pub fn work_hours(epochs: u32, audio_hours: f64, hours_per_epoch: f64, model: ModelSize) -> f64 {
+    let size = match model {
+        ModelSize::Large => 1.0,
+        ModelSize::Small => 0.6,
+    };
+    f64::from(epochs) * audio_hours * hours_per_epoch * size
+}
+
 /// Estimated hours of rental. `hours_per_epoch` is per hour of audio.
 pub fn estimated_hours(
     epochs: u32,
@@ -172,11 +186,7 @@ pub fn estimated_hours(
     hours_per_epoch: f64,
     model: ModelSize,
 ) -> f64 {
-    let size = match model {
-        ModelSize::Large => 1.0,
-        ModelSize::Small => 0.6,
-    };
-    SETUP_HOURS + DOWNLOAD_HOURS + f64::from(epochs) * audio_hours * hours_per_epoch * size
+    SETUP_HOURS + DOWNLOAD_HOURS + work_hours(epochs, audio_hours, hours_per_epoch, model)
 }
 
 /// What a finished training says about the speed, if the numbers make sense.

@@ -11,6 +11,7 @@ mod editor;
 mod encode;
 mod home;
 mod jobs;
+mod record;
 mod rent;
 mod settings;
 mod task;
@@ -48,6 +49,10 @@ pub enum Pick {
     ImportVoice,
     /// A finished file of the open episode: `mp3`, `wav` or `notes`.
     SaveEpisode(String),
+    /// The script document of the voice on screen, as a file the owner names.
+    DownloadScript,
+    /// The episode text, in the current format.
+    SaveText,
 }
 
 /// The places of the main parts of the window, from the last frame.
@@ -164,6 +169,11 @@ impl Studio {
         });
     }
 
+    /// Whether the file dialog is open for this purpose.
+    pub fn pick_is(&self, pick: &Pick) -> bool {
+        self.pick.as_ref() == Some(pick)
+    }
+
     pub fn confirming(&self) -> Option<&str> {
         self.confirm.as_ref().map(|c| c.text.as_str())
     }
@@ -278,16 +288,26 @@ impl Studio {
 
     /// The file dialog: asks for a file or a folder for `pick`.
     pub(crate) fn choose(&mut self, pick: Pick) {
-        self.dialog = FileDialog::new().title(match &pick {
-            Pick::ImportAudio => "Choose audio files (WAV or MP3)",
-            Pick::ExportVoice(_) => "Choose the folder for the backup",
-            Pick::ImportVoice => "Choose the backup file of a voice",
-            Pick::SaveEpisode(_) => "Choose the folder for the file",
-        });
+        let name = match &pick {
+            Pick::DownloadScript => "script.md",
+            Pick::SaveText => "episode.txt",
+            _ => "",
+        };
+        self.dialog = FileDialog::new()
+            .default_file_name(name)
+            .title(match &pick {
+                Pick::ImportAudio => "Choose audio files (WAV or MP3)",
+                Pick::ExportVoice(_) => "Choose the folder for the backup",
+                Pick::ImportVoice => "Choose the backup file of a voice",
+                Pick::SaveEpisode(_) => "Choose the folder for the file",
+                Pick::DownloadScript => "Save the script",
+                Pick::SaveText => "Save the episode text",
+            });
         match &pick {
             Pick::ImportAudio => self.dialog.pick_multiple(),
             Pick::ExportVoice(_) | Pick::SaveEpisode(_) => self.dialog.pick_directory(),
             Pick::ImportVoice => self.dialog.pick_file(),
+            Pick::DownloadScript | Pick::SaveText => self.dialog.save_file(),
         }
         self.pick = Some(pick);
     }
@@ -299,6 +319,8 @@ impl Studio {
             Some(Pick::ExportVoice(id)) => self.export_voice_to(&id, path),
             Some(Pick::ImportVoice) => self.import_voice_file(path),
             Some(Pick::SaveEpisode(kind)) => self.save_episode_file(&kind, path),
+            Some(Pick::DownloadScript) => self.download_script_to(path),
+            Some(Pick::SaveText) => self.save_text_to(path),
             None => {}
         }
     }

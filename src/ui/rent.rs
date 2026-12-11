@@ -47,8 +47,14 @@ pub const FIELDS: [(&str, &str, &str); 6] = [
 
 #[derive(Default)]
 pub struct Panel {
-    /// What the owner typed; empty means the default.
+    /// What the owner chose; empty means the default (the best choice for the job).
     pub values: [String; 6],
+    /// The provider chosen in its dropdown (a code); empty means the best one.
+    pub provider: String,
+    /// The dropdowns: options from the offers of the providers, or the app's own lists.
+    pub choices: Option<Value>,
+    /// The last Check costs.
+    pub check: Option<Value>,
     /// The defaults in use, shown in the empty fields.
     pub defaults: [String; 6],
     pub offers: Option<Value>,
@@ -70,6 +76,7 @@ pub enum Action {
 
 impl Panel {
     pub fn clear(&mut self) {
+        self.check = None;
         self.offers = None;
         self.selected = None;
         self.quote = None;
@@ -94,6 +101,8 @@ impl Panel {
         if with_offer && let Some((provider, id)) = &self.selected {
             input.insert("offer_id".into(), json!(id));
             input.insert("provider".into(), json!(provider));
+        } else if !self.provider.is_empty() {
+            input.insert("provider".into(), json!(self.provider));
         }
         Ok(Value::Object(input))
     }
@@ -109,7 +118,23 @@ impl Panel {
         }
     }
 
+    /// Keeps the dropdowns. A search narrowed by the owner's own choices would shrink the
+    /// lists, so only a search with every field on its default replaces them.
+    pub fn set_choices(&mut self, choices: &Value) {
+        let unfiltered =
+            self.provider.is_empty() && self.values.iter().all(|v| v.trim().is_empty());
+        if unfiltered || self.choices.is_none() {
+            self.choices = Some(choices.clone());
+        }
+    }
+
+    pub fn set_check(&mut self, check: Value) {
+        self.set_choices(&check["choices"]);
+        self.check = Some(check);
+    }
+
     pub fn set_offers(&mut self, offers: Value) {
+        self.set_choices(&offers["choices"]);
         self.show_defaults(&offers["rental"]);
         self.selected = offers["selected"]["id"]
             .as_u64()
@@ -119,27 +144,130 @@ impl Panel {
     }
 }
 
+/// The text of an option in a dropdown.
+fn option_label(value: &Value) -> String {
+    match value {
+        Value::String(code) if crate::providers::ProviderKind::from_code(code).is_some() => {
+            provider_name(code).to_string()
+        }
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// One dropdown: the default (empty value) first, then the options. A provider field
+/// with no choice is shown read-only.
+fn draw_choice(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    choice: Option<&Value>,
+    value: &mut String,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        if let Some(note) = choice.and_then(|c| c["read_only"].as_str()) {
+            ui.weak(note);
+            return;
+        }
+        let default = choice.map_or("best for the job".to_string(), |c| {
+            if c["default"].is_null() {
+                "best for the job".to_string()
+            } else {
+                format!("best for the job: {}", option_label(&c["default"]))
+            }
+        });
+        let shown = if value.is_empty() {
+            default.clone()
+        } else {
+            value.clone()
+        };
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                changed |= ui.selectable_value(value, String::new(), default).changed();
+                for option in items(&choice.map_or(Value::Null, |c| c["options"].clone())) {
+                    let text = match option {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    changed |= ui
+                        .selectable_value(value, text, option_label(option))
+                        .changed();
+                }
+            });
+    });
+    changed
+}
+
+/// The form: every option is a dropdown, filled with what the providers offer, or with
+/// the app's own list; the default is the best choice for the job.
 pub fn draw_form(ui: &mut egui::Ui, panel: &mut Panel) -> bool {
     let mut changed = false;
-    for (i, (_, label, hint)) in FIELDS.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.label(*label);
-            let edit = egui::TextEdit::singleline(&mut panel.values[i])
-                .hint_text(if panel.defaults[i].is_empty() {
-                    "default"
-                } else {
-                    panel.defaults[i].as_str()
-                })
-                .desired_width(120.0);
-            changed |= ui.add(edit).changed();
-        });
+    let choices = panel.choices.clone();
+    let get = |name: &str| choices.as_ref().map(|c| c[name].clone());
+    changed |= draw_choice(
+        ui,
+        "rent-provider",
+        "Provider",
+        get("provider").as_ref(),
+        &mut panel.provider,
+    );
+    for (i, (name, label, hint)) in FIELDS.iter().enumerate() {
+        changed |= draw_choice(
+            ui,
+            &format!("rent-{name}"),
+            label,
+            get(name).as_ref(),
+            &mut panel.values[i],
+        );
         ui.weak(*hint);
+    }
+    if choices.is_none() {
+        ui.weak("Press Check costs to see what the providers offer for this job.");
     }
     if changed {
         panel.offers = None;
         panel.quote = None;
+        panel.check = None;
     }
     changed
+}
+
+/// What Check costs says: the time and the cost as a range, and where the speed comes from.
+pub fn draw_check(ui: &mut egui::Ui, panel: &Panel) {
+    let Some(check) = &panel.check else { return };
+    let f = &check["forecast"];
+    ui.group(|ui| {
+        ui.strong(format!(
+            "Estimate: about {:.1} hours (between {:.1} and {:.1}), about {} (between {} and {})",
+            num(f, "hours"),
+            num(f, "low_hours"),
+            num(f, "high_hours"),
+            money(num(f, "cost")),
+            money(num(f, "cost_low")),
+            money(num(f, "cost_high")),
+        ));
+        let p = &f["parts"];
+        ui.label(format!(
+            "Setup {:.2} h, upload {:.2} h, work {:.2} h, download {:.2} h. On {}, {:.3} USD per hour.",
+            num(p, "setup"),
+            num(p, "upload"),
+            num(p, "work"),
+            num(p, "download"),
+            text(&check["offer"], "gpu_name"),
+            num(&check["offer"], "price_per_hour"),
+        ));
+        ui.weak(
+            "This is an estimate, not a price: nothing is rented until you confirm a price below. \
+             The bill is read after the job.",
+        );
+        for n in items(&check["notes"]) {
+            ui.weak(n.as_str().unwrap_or_default());
+        }
+    });
 }
 
 /// The offers, with one chosen. Returns [`Action::Price`] when the owner asks the price.

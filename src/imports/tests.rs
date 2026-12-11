@@ -273,7 +273,8 @@ fn missing_list_counts_imports() {
 // covers: REQ-101
 #[test]
 fn a_complete_language_has_nothing_left_to_record() {
-    let (_tmp, data, _) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let data = DataDir::open(tmp.path().join("data")).unwrap();
     let set = crate::testkit::ready_set(&data);
     let list = missing_list(&data, set.id).unwrap();
     let italian = list.split("== English").next().unwrap();

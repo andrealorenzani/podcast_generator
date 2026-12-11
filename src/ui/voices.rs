@@ -5,11 +5,10 @@
 //! outside the app, the script as a markdown file, and the saved voices. Training and
 //! the choice among its results are in [`super::training`].
 
-use egui::{Color32, RichText};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::util::{items, num, text};
+use super::util::{items, text};
 use super::{Pick, Studio};
 use crate::recording::Subject;
 use crate::text::Language;
@@ -53,6 +52,12 @@ pub struct State {
     pub imported: Vec<Value>,
     pub missing: Option<String>,
     pub script: Option<Value>,
+    /// The bar, the style row and the first missing sentence of the language.
+    pub step: Option<Value>,
+    /// How the level of the take on screen is spread.
+    pub histogram: Option<Value>,
+    pub rename: String,
+    pub device_note: Option<String>,
     pub reload: bool,
     pub import_person: String,
     pub import_date: String,
@@ -87,9 +92,18 @@ impl Studio {
             v.channel = 1;
         }
         let devices = self.app.devices();
-        if let Some(devices) = self.attempt(devices) {
-            self.voices.devices = devices
+        if let Some(listing) = self.attempt(devices) {
+            self.voices.device_note = listing.note;
+            // A hidden raw entry stays if it is the one the owner had chosen.
+            let kept: Vec<_> = listing
+                .hidden
                 .into_iter()
+                .filter(|d| d.name == self.voices.device)
+                .collect();
+            self.voices.devices = listing
+                .devices
+                .into_iter()
+                .chain(kept)
                 .filter_map(|d| serde_json::to_value(d).ok())
                 .collect();
             if !self
@@ -98,11 +112,14 @@ impl Studio {
                 .iter()
                 .any(|d| text(d, "name") == self.voices.device)
             {
-                self.voices.device = self
+                // The device the system records from, else the first microphone.
+                let chosen = self
                     .voices
                     .devices
-                    .first()
-                    .map_or(String::new(), |d| text(d, "name").to_string());
+                    .iter()
+                    .find(|d| d["default"] == json!(true))
+                    .or_else(|| self.voices.devices.first());
+                self.voices.device = chosen.map_or(String::new(), |d| text(d, "name").to_string());
             }
         }
         self.voices.new_voice_open = items(&self.overview["recordings"]).is_empty();
@@ -112,6 +129,8 @@ impl Studio {
                 .and_then(|r| text(r, "id").parse().ok());
         }
         self.look_at_machines();
+        // Opening the step resumes at the first sentence without a take.
+        self.voices.sentences.clear();
         self.load_sentences();
     }
 
@@ -141,6 +160,7 @@ impl Studio {
                 .filter_map(|s| serde_json::to_value(s).ok())
                 .collect();
         }
+        self.reload_step();
         let again = current.and_then(|id| {
             self.voices
                 .sentences
@@ -151,10 +171,47 @@ impl Studio {
             Some(i) => self.voices.position = i,
             None => self.go_to_style(),
         }
+        self.show_histogram();
+        self.voices.rename = self
+            .recording_view()
+            .map_or(String::new(), |r| text(r, "name").to_string());
         self.show_imports();
         self.voices.script = self
             .attempt(self.app.voice_script(set))
             .and_then(|s| serde_json::to_value(s).ok());
+    }
+
+    /// Computes the bar and the style row again: only when a take is added, redone or
+    /// deleted, never on every frame.
+    pub fn reload_step(&mut self) {
+        let Some(set) = self.voices.voice else {
+            self.voices.step = None;
+            return;
+        };
+        let style = (!self.voices.style.is_empty()).then(|| self.voices.style.clone());
+        let step = self
+            .app
+            .recording_step(set, self.voices.language(), style.as_deref());
+        self.voices.step = self
+            .attempt(step)
+            .and_then(|s| serde_json::to_value(s).ok());
+    }
+
+    /// The histogram of the take of the sentence on screen, if it has one.
+    pub fn show_histogram(&mut self) {
+        self.voices.histogram = None;
+        let (Some(set), Some(sentence)) = (
+            self.voices.voice,
+            self.voices.sentence().filter(|s| !s["take"].is_null()),
+        ) else {
+            return;
+        };
+        let id = text(sentence, "id").to_string();
+        self.voices.histogram = self
+            .app
+            .take_histogram(set, self.voices.language(), &id)
+            .ok()
+            .and_then(|h| serde_json::to_value(h).ok());
     }
 
     pub fn show_imports(&mut self) {
@@ -168,19 +225,27 @@ impl Studio {
         }
     }
 
-    /// Jumps to the first sentence still to record in the chosen style.
+    /// Jumps to the first sentence still to record in the chosen style (the first of the
+    /// style when all are recorded).
     pub fn go_to_style(&mut self) {
         if self.voices.recording {
             return;
         }
+        self.reload_step();
         let style = self.voices.style.clone();
-        let fits = |s: &Value| style.is_empty() || text(s, "style") == style;
         let list = &self.voices.sentences;
-        let next = list
-            .iter()
-            .position(|s| fits(s) && s["take"].is_null())
-            .or_else(|| list.iter().position(fits));
+        let next = self
+            .voices
+            .step
+            .as_ref()
+            .and_then(|s| s["next"].as_u64())
+            .map(|n| n as usize)
+            .or_else(|| {
+                list.iter()
+                    .position(|s| style.is_empty() || text(s, "style") == style)
+            });
         self.voices.position = next.unwrap_or(0);
+        self.show_histogram();
     }
 
     pub fn move_sentence(&mut self, step: isize) {
@@ -189,6 +254,7 @@ impl Studio {
             return;
         }
         self.voices.position = (self.voices.position as isize + step).rem_euclid(n) as usize;
+        self.show_histogram();
     }
 
     pub fn toggle_recording(&mut self) {
@@ -225,6 +291,8 @@ impl Studio {
                     s["take"] = take;
                 }
             }
+            self.reload_step();
+            self.show_histogram();
             self.refresh();
         }
     }
@@ -317,10 +385,50 @@ impl Studio {
         self.voices.missing = self.attempt(list);
     }
 
-    pub fn open_script(&mut self) {
+    /// The script document copied to the place chosen in the save dialog.
+    pub fn download_script_to(&mut self, path: std::path::PathBuf) {
         let Some(set) = self.voices.voice else { return };
-        let done = self.app.open_script(set);
+        let done = self.app.download_script(set, &path);
+        if let Some(path) = self.attempt(done) {
+            self.say(format!("Saved: {}", path.display()));
+        }
+    }
+
+    pub fn rename_voice(&mut self) {
+        let Some(set) = self.voices.voice else { return };
+        let name = self.voices.rename.clone();
+        let done = self.app.rename_voice(set, &name);
+        if self.attempt(done).is_some() {
+            self.refresh();
+            self.load_sentences();
+            self.say("The voice and its takes folder have the new name.");
+        }
+    }
+
+    /// Deletes the voice; its takes stay as takes without a voice.
+    pub fn delete_recording(&mut self, id: Uuid) {
+        let done = self.app.delete_recording_voice(id);
+        if self.attempt(done).is_some() {
+            self.voices.voice = None;
+            self.refresh();
+            self.voices.voice = items(&self.overview["recordings"])
+                .first()
+                .and_then(|r| text(r, "id").parse().ok());
+            self.load_sentences();
+        }
+    }
+
+    pub fn delete_takes(&mut self, id: Uuid) {
+        let done = self.app.delete_takes(id);
         self.attempt(done);
+        self.refresh();
+    }
+
+    pub fn start_again(&mut self, id: Uuid) {
+        let done = self.app.start_again(id);
+        self.attempt(done);
+        self.refresh();
+        self.load_sentences();
     }
 
     /// Writes the script again; asked first, because the file may hold the owner's edits.
@@ -432,325 +540,6 @@ impl Studio {
         }
     }
 
-    fn draw_record(&mut self, ui: &mut egui::Ui) {
-        ui.collapsing("New voice", |ui| {
-            let n = &mut self.voices.new_voice;
-            ui.horizontal(|ui| {
-                ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut n.name).char_limit(60));
-            });
-            ui.checkbox(&mut n.owner, "This is my own voice");
-            if !n.owner {
-                ui.label("You need the written consent of the person.");
-                ui.horizontal(|ui| {
-                    ui.label("Person's name");
-                    ui.text_edit_singleline(&mut n.person);
-                    ui.label("Date of the consent (YYYY-MM-DD)");
-                    ui.add(egui::TextEdit::singleline(&mut n.date).desired_width(100.0));
-                });
-            }
-            if ui.button("Create").clicked() {
-                self.create_voice();
-            }
-        });
-        let found = self.recording_view().cloned();
-        ui.horizontal(|ui| {
-            ui.label("Language");
-            let before = self.voices.language.clone();
-            egui::ComboBox::from_id_salt("record-language")
-                .selected_text(if self.voices.language == "en" {
-                    "English"
-                } else {
-                    "Italian"
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.voices.language, "it".into(), "Italian");
-                    ui.selectable_value(&mut self.voices.language, "en".into(), "English");
-                });
-            if before != self.voices.language {
-                self.load_sentences();
-            }
-            ui.label("Audio input");
-            egui::ComboBox::from_id_salt("device")
-                .selected_text(self.voices.device.clone())
-                .show_ui(ui, |ui| {
-                    for d in &self.voices.devices {
-                        ui.selectable_value(
-                            &mut self.voices.device,
-                            text(d, "name").to_string(),
-                            text(d, "name"),
-                        );
-                    }
-                });
-            ui.label("Channel");
-            let channels = self
-                .voices
-                .devices
-                .iter()
-                .find(|d| text(d, "name") == self.voices.device)
-                .map_or(1, |d| num(d, "channels") as u16)
-                .max(1);
-            egui::ComboBox::from_id_salt("channel")
-                .selected_text(self.voices.channel.to_string())
-                .show_ui(ui, |ui| {
-                    for c in 1..=channels {
-                        ui.selectable_value(&mut self.voices.channel, c, c.to_string());
-                    }
-                });
-        });
-        match &found {
-            Some(r) => {
-                let lines: Vec<String> = items(&r["progress"])
-                    .iter()
-                    .map(|p| {
-                        format!(
-                            "{}: {:.1} minutes (at least {})",
-                            if text(p, "language") == "it" {
-                                "Italian"
-                            } else {
-                                "English"
-                            },
-                            num(p, "minutes"),
-                            num(p, "target_minutes")
-                        )
-                    })
-                    .collect();
-                ui.label(lines.join("  ·  "));
-            }
-            None => {
-                ui.label("Create a voice to start recording.");
-            }
-        }
-        self.draw_script_section(ui);
-        self.draw_styles(ui, found.as_ref());
-        self.draw_sentence(ui, found.as_ref());
-        self.draw_import_section(ui);
-    }
-
-    fn draw_script_section(&mut self, ui: &mut egui::Ui) {
-        let Some(script) = self.voices.script.clone() else {
-            return;
-        };
-        ui.group(|ui| {
-            ui.strong("The script as a document");
-            ui.label(
-                "All the sentences, in Italian and English, are in one markdown file: a # heading \
-                 per emotional style that says what to read and in which tone, and the sentences \
-                 below it. Open it in your markdown application to read or record outside the app, \
-                 then import the takes. You may change the sentences.",
-            );
-            ui.weak(text(&script, "path"));
-            ui.horizontal(|ui| {
-                if ui.button("Open the script").clicked() {
-                    self.open_script();
-                }
-                if ui.button("Write the script again").clicked() {
-                    self.reset_script();
-                }
-                if ui.button("Read the script again").clicked() {
-                    self.load_sentences();
-                }
-            });
-            for e in items(&script["errors"]) {
-                ui.colored_label(
-                    Color32::from_rgb(0xe5, 0x48, 0x4d),
-                    e.as_str().unwrap_or_default(),
-                );
-            }
-        });
-    }
-
-    fn draw_styles(&mut self, ui: &mut egui::Ui, found: Option<&Value>) {
-        let progress = found.and_then(|r| {
-            items(&r["progress"])
-                .iter()
-                .find(|p| text(p, "language") == self.voices.language)
-                .cloned()
-        });
-        let Some(progress) = progress else { return };
-        ui.collapsing("Minutes per style, and what is still missing", |ui| {
-            ui.weak("There is no maximum: every extra sentence helps the training.");
-            egui::Grid::new("styles").striped(true).show(ui, |ui| {
-                let mut rows = vec![{
-                    let mut all = progress.clone();
-                    all["name"] = json!("All styles together");
-                    all
-                }];
-                rows.extend(items(&progress["styles"]).iter().cloned());
-                for s in rows {
-                    let done = num(&s, "minutes") >= num(&s, "target_minutes") - 0.001;
-                    let colour = if done {
-                        ui.visuals().text_color()
-                    } else {
-                        Color32::from_rgb(0xe0, 0xa0, 0x20)
-                    };
-                    ui.colored_label(colour, text(&s, "name"));
-                    ui.label(format!(
-                        "{:.1} of {} min",
-                        num(&s, "minutes"),
-                        num(&s, "target_minutes")
-                    ));
-                    ui.label(lacking(num(&s, "minutes"), num(&s, "target_minutes")));
-                    ui.label(format!(
-                        "{} of {} sentences",
-                        s["sentences_done"], s["sentences_total"]
-                    ));
-                    ui.end_row();
-                }
-            });
-        });
-        let styles = items(&progress["styles"]).to_vec();
-        ui.horizontal(|ui| {
-            ui.label("Style to read");
-            let before = self.voices.style.clone();
-            let shown = styles
-                .iter()
-                .find(|s| text(s, "style") == self.voices.style)
-                .map_or("All, in order".to_string(), |s| text(s, "name").to_string());
-            egui::ComboBox::from_id_salt("record-style")
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.voices.style, String::new(), "All, in order");
-                    for s in &styles {
-                        let label = format!(
-                            "{} ({})",
-                            text(s, "name"),
-                            lacking(num(s, "minutes"), num(s, "target_minutes"))
-                        );
-                        ui.selectable_value(
-                            &mut self.voices.style,
-                            text(s, "style").to_string(),
-                            label,
-                        );
-                    }
-                });
-            if before != self.voices.style {
-                self.go_to_style();
-            }
-        });
-    }
-
-    fn draw_sentence(&mut self, ui: &mut egui::Ui, found: Option<&Value>) {
-        let Some(sentence) = self.voices.sentence().cloned() else {
-            return;
-        };
-        let total = self.voices.sentences.len();
-        ui.weak(format!("Sentence {} of {total}", self.voices.position + 1));
-        let style = found
-            .and_then(|r| {
-                items(&r["progress"])
-                    .iter()
-                    .find(|p| text(p, "language") == self.voices.language)
-            })
-            .and_then(|p| {
-                items(&p["styles"])
-                    .iter()
-                    .find(|s| text(s, "style") == text(&sentence, "style"))
-            });
-        if let Some(style) = style {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("Read it: {}.", text(style, "name")));
-                ui.weak(text(style, "direction"));
-            });
-        }
-        ui.label(RichText::new(text(&sentence, "text")).size(20.0));
-        ui.add(
-            egui::ProgressBar::new(((self.voices.level + 60.0) / 60.0).clamp(0.0, 1.0) as f32)
-                .desired_width(260.0),
-        );
-        ui.horizontal(|ui| {
-            if ui.button("Previous").clicked() {
-                self.move_sentence(-1);
-            }
-            let taken = !sentence["take"].is_null();
-            let label = if self.voices.recording {
-                "Stop"
-            } else if taken {
-                "Redo"
-            } else {
-                "Record"
-            };
-            if ui.button(label).clicked() {
-                self.toggle_recording();
-            }
-            if ui.add_enabled(taken, egui::Button::new("Play")).clicked() {
-                self.play_take();
-            }
-            if ui.button("Next").clicked() {
-                self.move_sentence(1);
-            }
-        });
-        for w in items(&sentence["take"]["warnings"]) {
-            ui.colored_label(Color32::from_rgb(0xe0, 0xa0, 0x20), text(w, "message"));
-        }
-        ui.weak("Use the same microphone, gain, room and distance every time. Peaks around -12 to -6 dBFS.");
-    }
-
-    fn draw_import_section(&mut self, ui: &mut egui::Ui) {
-        ui.collapsing("Use recordings made outside the app", |ui| {
-            ui.weak(
-                "WAV or MP3, up to 512 MB and two hours each, read in the language chosen above. Best is \
-                 one sentence per file; in a longer file leave a second of silence between sentences. \
-                 The app listens to each file, finds the sentence it reads and keeps it as a take.",
-            );
-            ui.horizontal(|ui| {
-                if ui.button("What is still to record").clicked() {
-                    self.show_missing();
-                }
-                if ui.button("Choose audio files...").clicked() {
-                    self.choose(Pick::ImportAudio);
-                }
-            });
-            if let Some(list) = &self.voices.missing {
-                ui.add(egui::TextEdit::multiline(&mut list.as_str()).desired_width(f32::INFINITY).desired_rows(6));
-            }
-            self.draw_jobs(ui, "import");
-            let mut play = None;
-            let mut assign = None;
-            let mut process = None;
-            let mut discard = None;
-            for item in &self.voices.imported {
-                let id: Option<Uuid> = text(item, "id").parse().ok();
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(text(item, "name"));
-                    ui.label(format!("{}.", text(item, "reason")));
-                    if !text(item, "heard").is_empty() {
-                        ui.weak(format!("Heard: \"{}\"", text(item, "heard")));
-                    }
-                    if ui.small_button("Play").clicked() {
-                        play = id;
-                    }
-                    if text(item, "status") == "unmatched" && ui.small_button("It is the sentence on screen").clicked() {
-                        assign = id;
-                    }
-                    if matches!(text(item, "status"), "waiting" | "failed") && ui.small_button("Process").clicked() {
-                        process = id;
-                    }
-                    if ui.small_button("Discard").clicked() {
-                        discard = id;
-                    }
-                });
-            }
-            if let (Some(item), Some(set)) = (play, self.voices.voice) {
-                let path = self.app.import_audio(set, self.voices.language(), item);
-                if let Some(path) = self.attempt(path) {
-                    self.play(path);
-                }
-            }
-            if let Some(item) = assign {
-                let sentence = self.voices.sentence().map(|s| text(s, "text").to_string()).unwrap_or_default();
-                self.ask(format!("Use this clip for: \"{sentence}\"?"), move |s| s.assign_import(item));
-            }
-            if let Some(item) = process {
-                let done = self.app.process_import(item);
-                self.attempt(done);
-            }
-            if let Some(item) = discard {
-                self.discard_import(item);
-            }
-        });
-    }
-
     fn draw_saved_voices(&mut self, ui: &mut egui::Ui) {
         let voices = items(&self.overview["voices"]).to_vec();
         let mut export = None;
@@ -797,14 +586,5 @@ impl Studio {
         if ui.button("Choose the backup file...").clicked() {
             self.choose(Pick::ImportVoice);
         }
-    }
-}
-
-/// What a minimum still lacks, in words.
-pub fn lacking(minutes: f64, target: f64) -> String {
-    if minutes >= target - 0.001 {
-        "complete".into()
-    } else {
-        format!("{:.1} min missing", target - minutes)
     }
 }

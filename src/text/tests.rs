@@ -395,3 +395,68 @@ fn status_counts_overlaps() {
     assert_eq!(parsed.count(Link::Overlap), 2);
     assert_eq!(parsed.count(Link::Interrupt), 1);
 }
+
+const MARKED: &str = "Andrea: First line, with a & b < c.\nBeatrice: [overlap] I agree.\n\nAnd a second paragraph.\nAndrea: [interrupt] Stop!\n";
+
+fn shape(parsed: &Parsed) -> Vec<(String, Vec<String>, Link)> {
+    parsed
+        .turns
+        .iter()
+        .map(|t| (t.actor.clone(), t.paragraphs.clone(), t.link))
+        .collect()
+}
+
+// covers: REQ-046, REQ-134
+#[test]
+fn render_round_trips_each_format() {
+    let original = parse(MARKED, Some(Format::Plain), &actors());
+    assert!(
+        original.diagnostics.is_empty(),
+        "{:?}",
+        original.diagnostics
+    );
+    assert_eq!(original.count(Link::Overlap), 1);
+    assert_eq!(original.count(Link::Interrupt), 1);
+    for format in [Format::Plain, Format::Yaml, Format::Xml] {
+        let text = render(&original.turns, format);
+        let again = parse(&text, Some(format), &actors());
+        assert!(
+            again.diagnostics.is_empty(),
+            "{format:?}: {:?}",
+            again.diagnostics
+        );
+        assert_eq!(shape(&again), shape(&original), "{format:?}");
+        assert_eq!(detect(&text), format);
+    }
+}
+
+// covers: REQ-134, REQ-046
+#[test]
+fn reformat_keeps_turns_and_marks_only() {
+    let with_comments = "# a comment\ndiscussion:\n    # another\n    - Andrea\n        Hello.\n    - Beatrice\n        [overlap] Hi.\n";
+    let xml = reformat(with_comments, Format::Yaml, Format::Xml, &actors()).unwrap();
+    assert!(!xml.contains("comment"));
+    assert!(xml.contains("<Beatrice overlap=\"yes\">"));
+    let back = reformat(&xml, Format::Xml, Format::Plain, &actors()).unwrap();
+    assert_eq!(back, "Andrea: Hello.\n\nBeatrice: [overlap] Hi.\n");
+    let original = parse(with_comments, Some(Format::Yaml), &actors());
+    assert_eq!(
+        shape(&parse(&back, Some(Format::Plain), &actors())),
+        shape(&original)
+    );
+}
+
+// covers: REQ-134, REQ-043
+#[test]
+fn unreadable_text_is_not_changed() {
+    let broken = "<discussion>\n    <Andrea>Hello\n";
+    let errors = reformat(broken, Format::Xml, Format::Plain, &actors()).unwrap_err();
+    assert!(!errors.is_empty());
+    assert!(errors.iter().all(|d| d.severity == Severity::Error));
+    // A warning alone (a turn that says nothing) does not stop the change.
+    let empty_turn = "Andrea: Hello.\nBeatrice:\n";
+    assert_eq!(
+        reformat(empty_turn, Format::Plain, Format::Yaml, &actors()).unwrap(),
+        "discussion:\n    - Andrea\n        Hello.\n"
+    );
+}

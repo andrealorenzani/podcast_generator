@@ -1,6 +1,6 @@
 # Voice Podcast
 
-![version](https://img.shields.io/badge/version-0.4.0-blue)
+![version](https://img.shields.io/badge/version-0.5.0-blue)
 ![build](https://github.com/andrealorenzani/podcast_generator/actions/workflows/build.yml/badge.svg)
 ![coverage](https://img.shields.io/badge/coverage-91.6%25-green)
 ![rust](https://img.shields.io/badge/rust-1.100%2B-orange)
@@ -55,7 +55,13 @@ and episodes are kept), `--install-launcher` (adds the Linux desktop entry to th
 menu) and `--help` for all of them.
 
 - Your recordings, voices, episodes and settings are kept in the `voice-podcast/` folder of
-  your user data folder (`~/.local/share` on Linux).
+  your user data folder (`~/.local/share` on Linux). Training data is kept per voice in the
+  `training-data/<voice name>/` folder, written as each take is recorded.
+- Before the first start of 0.5.0, back up the `voice-podcast/` folder: the takes move once
+  from `recordings/<id>/` to `training-data/<voice name>/`.
+- Recording goes one sentence at a time, with a completion bar per language. The microphone
+  list shows input devices only. A voice can be renamed or deleted; a deleted voice's takes stay
+  under "takes without a voice" until you delete them.
 - Installing the speech software from Settings needs about 35 GB of free disk space. It
   works on Linux x86_64 and on macOS with Apple silicon, not yet on Windows. An existing
   speech installation must be reinstalled from Settings before you import audio.
@@ -78,12 +84,12 @@ menu) and `--help` for all of them.
 
 ## Latest changes
 
+- **0.5.0** — training data is kept per voice in a training-data folder and training can be resumed after the app was closed; the recording step is redesigned (one sentence at a time, progress bars, a level meter, a histogram, and a collapsed "Record externally" section); the microphone list shows input devices only; voices can be renamed and deleted; the provider form has dropdowns with defaults; Check costs shows the cost and the forecast time; Save text, with the text rewritten when the format changes. Back up the `voice-podcast/` folder before the first start of 0.5.0, because takes move once to the new folder.
 - **0.4.0** — the program has its own native window instead of a web page, with no local server
   and no browser; GPU.ai, Packet.ai and RunPod join Vast.ai as cloud providers; the recording script
   can be opened as a markdown document; the Linux desktop entry, and the macOS and Windows builds
   made by CI (unsigned, not tested).
 - **0.3.0** — overlapping turns and interruptions in the script; recordings made outside the app can be imported as training clips; a finished rented result waits for the download window you choose, and the rented machine is destroyed after a verified download.
-- **0.2.0** — recordings follow an emotional script, and each take (up to 60 s) is saved as it is recorded; training questions and offers (GPU, memory, disk, price) before each rental; rented machines are found again after the app was closed; the Vast.ai key is kept outside the project; a machine whose finished result cannot be downloaded is kept, and billed, until you retry or destroy it.
 
 Older changes: [changelog](docs/changelog.md) and the release notes in [releases](releases/).
 

@@ -3,7 +3,7 @@
 
 //! Episodes and local encoding: parsing, voices, previews, the speed check.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -98,6 +98,29 @@ impl App {
 
     pub fn parse(&self, text: &str, format: Option<text::Format>) -> Parsed {
         text::parse(text, format, &self.config.get().actors.names())
+    }
+
+    /// The text rewritten into another format, or the errors that stop it (REQ-134).
+    pub fn reformat_text(
+        &self,
+        text: &str,
+        from: text::Format,
+        to: text::Format,
+    ) -> std::result::Result<String, Vec<text::Diagnostic>> {
+        text::reformat(text, from, to, &self.config.get().actors.names())
+    }
+
+    /// Writes episode text to a file the owner chose: temporary file, `fsync`, rename.
+    /// The episode and the editor are not touched.
+    pub fn save_text_file(&self, to: &Path, content: &str) -> Result<PathBuf> {
+        if content.len() > text::MAX_TEXT_BYTES {
+            return Err(invalid("the text is larger than 1 MB: split the episode"));
+        }
+        if to.file_name().is_none() || to.is_dir() {
+            return Err(invalid("choose a file name"));
+        }
+        crate::store::write_atomic(to, content.as_bytes())?;
+        Ok(to.to_path_buf())
     }
 
     /// The sentences of an episode, refusing a text that still has errors.

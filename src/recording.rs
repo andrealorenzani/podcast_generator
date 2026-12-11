@@ -3,12 +3,14 @@
 
 //! Recording the owner's voice: sets, takes, progress and the live capture.
 //!
-//! Layout: `recordings/<voice-id>/set.json` and, per language, `takes.json` plus the
-//! 48 kHz 24-bit WAV files. A take is written to disk while it is recorded (see
+//! Layout: `training-data/<voice name>/set.json` (see [`folder`]) and, per language,
+//! `takes.json` plus the 48 kHz 24-bit WAV files. A take is written to disk while it is recorded (see
 //! [`take_file`]). Takes are never deleted, so a better model can be trained later
 //! without recording again.
 
 pub mod device;
+pub mod folder;
+pub mod progress;
 pub mod script_doc;
 pub mod scripts;
 pub mod take_file;
@@ -27,7 +29,7 @@ use uuid::Uuid;
 
 use crate::audio::check::{Warning, analyse, dbfs, take_warnings};
 use crate::audio::{Audio, MASTER_RATE, read_wav, write_wav};
-use crate::error::{Error, Result, failed, invalid, refused};
+use crate::error::{Error, Result, failed, refused};
 use crate::store::{DataDir, create_private_dir, read_json, read_json_or_default, write_json};
 use crate::text::Language;
 use crate::voices::{Consent, check_consent};
@@ -52,6 +54,9 @@ pub struct RecordingSet {
     #[serde(default)]
     pub trial_passed: bool,
     pub created: u64,
+    /// The owner deleted the voice; its takes stay until he deletes them too.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,27 +110,24 @@ pub fn create_set(
     consent: Option<Consent>,
     now: u64,
 ) -> Result<RecordingSet> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
-        return Err(invalid("give the voice a name of at most 60 characters"));
-    }
+    let name = folder::check_name(name)?;
     check_consent(owner, consent.as_ref())?;
     let set = RecordingSet {
         id: Uuid::new_v4(),
-        name: name.to_string(),
+        name,
         owner,
         consent: if owner { None } else { consent },
         trial_passed: false,
         created: now,
+        deleted: false,
     };
-    create_private_dir(&data.recording(set.id))?;
-    save_set(data, &set)?;
+    folder::create(data, &set)?;
     script_doc::write(data, set.id, &set.name, false)?;
     Ok(set)
 }
 
 pub fn save_set(data: &DataDir, set: &RecordingSet) -> Result<()> {
-    write_json(&data.recording(set.id).join("set.json"), set)
+    folder::save(data, set)
 }
 
 pub fn load_set(data: &DataDir, id: Uuid) -> Result<RecordingSet> {
@@ -137,14 +139,7 @@ pub fn load_set(data: &DataDir, id: Uuid) -> Result<RecordingSet> {
 }
 
 pub fn list_sets(data: &DataDir) -> Result<Vec<RecordingSet>> {
-    let mut out = Vec::new();
-    for entry in fs::read_dir(data.recordings())? {
-        if let Ok(set) = read_json::<RecordingSet>(&entry?.path().join("set.json")) {
-            out.push(set);
-        }
-    }
-    out.sort_by_key(|s| (s.created, s.id));
-    Ok(out)
+    Ok(folder::sets(data))
 }
 
 pub(crate) fn language_dir(data: &DataDir, id: Uuid, language: Language) -> PathBuf {
@@ -355,16 +350,18 @@ pub fn progress(data: &DataDir, id: Uuid) -> Result<Vec<Progress>> {
         .collect()
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Device {
     pub name: String,
     pub channels: u16,
+    /// The device the system records from unless told otherwise.
+    pub default: bool,
 }
 
 /// An audio input. Implementations deliver one channel as mono samples at 48 kHz,
 /// without echo cancellation, noise suppression or automatic gain.
 pub trait Capture: Send + Sync {
-    fn devices(&self) -> Result<Vec<Device>>;
+    fn devices(&self) -> Result<device::Listing>;
     /// Starts capturing channel `channel` (0-based) into `sink`; dropping the returned
     /// value stops it.
     fn open(&self, device: &str, channel: u16, sink: rtrb::Producer<f32>) -> Result<Box<dyn Any>>;

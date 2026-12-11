@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.0 — 2026-12-11 22:27 +0000
+
+### Added
+- Training data saved per voice in a `training-data/<voice name>/` folder as each take is recorded, and training can be resumed after the app was closed (REQ-121, REQ-122).
+- Redesigned Recording step: one sentence at a time with a completion bar per language, a style row, a sentence panel, a level meter and a histogram (REQ-020, REQ-124 to REQ-126); a collapsed "Record externally" section (REQ-127).
+- Voices can be renamed and deleted; a deleted voice keeps its takes, listed as "takes without a voice" until you delete them with a confirmation (REQ-121, REQ-122).
+- Clearer "Send to a provider" form with provider dropdowns and the best defaults; Check costs shows the cost and the forecast time (REQ-128 to REQ-132).
+- Save text in the editor, and the text is rewritten automatically when the format changes (REQ-133, REQ-134).
+
+### Changed
+- The microphone list shows only input devices (REQ-123).
+- Training and cloud options (GPU model, memory, disk, price, run time) are dropdowns (REQ-095).
+- Encode episode on a provider shows the rental settings.
+- The markdown script covers Italian and English, with one `#` heading per emotional style (REQ-117).
+- Voice names follow the actor-name rules; existing voice names are migrated. Takes move once from `recordings/<id>/` to `training-data/<voice name>/` at the first 0.5.0 start, so back up the data folder before that start.
+- Architecture (ADR-068 to ADR-074): the Choice model for provider options, the Check costs forecast, the training-data folder and the speed setting as `training_speed` with `gpu` and `hours_per_epoch`.
+
+### Fixed
+- Batch size and checkpoint counts are sent to the training provider as whole numbers.
+
+### Removed
+- The script-as-document section is removed from the recording step.
+
 ## 0.4.0 — 2026-12-11 18:09 +0000
 
 ### Added

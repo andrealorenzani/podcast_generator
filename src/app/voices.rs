@@ -11,10 +11,14 @@ use uuid::Uuid;
 
 use super::App;
 use crate::actors::{ActorInput, Voice};
+use crate::audio::check::{HISTOGRAM_BINS, level_histogram};
 use crate::error::{Error, Result, refused};
 use crate::imports::{self, Import, Upload};
 use crate::jobs::{Job, Kind};
-use crate::recording::{self, Device, Progress, RecordingSet, Subject, Take};
+use crate::recording::device::Listing;
+use crate::recording::folder::{Orphan, Trouble};
+use crate::recording::progress::{Completion, completion, next_missing};
+use crate::recording::{self, Progress, RecordingSet, Subject, Take};
 use crate::text::Language;
 use crate::training;
 use crate::voices::{Consent, VoiceMeta};
@@ -46,7 +50,100 @@ pub struct ScriptView {
     pub errors: Vec<String>,
 }
 
+/// The state of the training data folder: what the move of the old folders could not
+/// do, voices without their folder, and the takes of deleted voices.
+#[derive(Debug, Serialize)]
+pub struct TrainingDataView {
+    pub problems: Vec<String>,
+    pub troubles: Vec<Trouble>,
+    /// Takes without a voice.
+    pub orphans: Vec<Orphan>,
+}
+
+/// What the recording step shows for one language.
+#[derive(Debug, Serialize)]
+pub struct StepView {
+    pub completion: Completion,
+    /// Index (in the script order of the language) of the first missing sentence of the
+    /// chosen style, or of the whole script without a style.
+    pub next: Option<usize>,
+}
+
+/// How the level of a take is spread.
+#[derive(Debug, Serialize)]
+pub struct Histogram {
+    pub bins: [u32; HISTOGRAM_BINS],
+    pub peak_dbfs: f64,
+}
+
 impl App {
+    pub fn training_data_view(&self) -> TrainingDataView {
+        TrainingDataView {
+            problems: self.folder_problems.clone(),
+            troubles: recording::folder::troubles(&self.data),
+            orphans: recording::folder::orphans(&self.data),
+        }
+    }
+
+    /// Opens the recording step of a voice: finds the folder again if it was renamed by
+    /// hand, and gives the bar, the style row and the sentence to read.
+    pub fn recording_step(
+        &self,
+        set: Uuid,
+        language: Language,
+        style: Option<&str>,
+    ) -> Result<StepView> {
+        recording::folder::repair_names(&self.data);
+        recording::load_set(&self.data, set)?;
+        let sentences = recording::script_doc::sentences(&self.data, set, language);
+        let latest = recording::latest_takes(&self.data, set, language)?;
+        Ok(StepView {
+            completion: completion(&sentences, &latest),
+            next: next_missing(&sentences, &latest, style),
+        })
+    }
+
+    /// The level histogram of the newest take of a sentence, read from its file.
+    pub fn take_histogram(
+        &self,
+        set: Uuid,
+        language: Language,
+        sentence: &str,
+    ) -> Result<Histogram> {
+        let path = self.take_audio(set, language, sentence)?;
+        let (bins, peak_dbfs) = level_histogram(&crate::audio::read_wav(&path)?);
+        Ok(Histogram { bins, peak_dbfs })
+    }
+
+    pub fn rename_voice(&self, set: Uuid, name: &str) -> Result<RecordingSet> {
+        if self.recorder.level().is_some() {
+            return Err(refused("stop the recording first"));
+        }
+        recording::folder::rename(&self.data, set, name)
+    }
+
+    /// Deletes a voice (and its trained model); its takes stay as takes without a voice.
+    pub fn delete_recording_voice(&self, set: Uuid) -> Result<()> {
+        recording::folder::delete_voice(&self.data, set)
+    }
+
+    /// Deletes the takes of a deleted voice. The window asks the owner first.
+    pub fn delete_takes(&self, set: Uuid) -> Result<()> {
+        recording::folder::delete_takes(&self.data, set)
+    }
+
+    /// After a missing folder: starts again with an empty one.
+    pub fn start_again(&self, set: Uuid) -> Result<RecordingSet> {
+        recording::folder::start_again(&self.data, set)
+    }
+
+    /// Copies the script document to a place the owner chose.
+    pub fn download_script(&self, set: Uuid, to: &Path) -> Result<PathBuf> {
+        let view = self.voice_script(set)?;
+        crate::store::write_atomic(to, &std::fs::read(&view.path)?)?;
+        Ok(to.to_path_buf())
+    }
+
     pub fn recordings(&self) -> Result<Vec<RecordingView>> {
         recording::list_sets(&self.data)?
             .into_iter()
@@ -157,7 +254,7 @@ impl App {
         imports::missing_list(&self.data, set)
     }
 
-    pub fn devices(&self) -> Result<Vec<Device>> {
+    pub fn devices(&self) -> Result<Listing> {
         self.capture.devices()
     }
 
@@ -203,13 +300,6 @@ impl App {
         let voice = recording::load_set(&self.data, set)?;
         recording::script_doc::write(&self.data, set, &voice.name, true)?;
         self.voice_script(set)
-    }
-
-    /// Opens the script in the owner's markdown application.
-    pub fn open_script(&self, set: Uuid) -> Result<PathBuf> {
-        let view = self.voice_script(set)?;
-        self.open_file(&view.path)?;
-        Ok(view.path)
     }
 
     pub fn start_recording(&self, device: &str, channel: u16, subject: Subject) -> Result<()> {

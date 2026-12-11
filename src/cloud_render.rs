@@ -54,13 +54,23 @@ pub fn model_gb(model: ModelSize) -> f64 {
     }
 }
 
-/// Estimated hours of rental for an amount of audio.
-pub fn estimated_hours(audio_seconds: f64, model: ModelSize) -> f64 {
+/// Hours of the machine setup (estimate).
+pub const fn setup_hours() -> f64 {
+    SETUP_HOURS
+}
+
+/// Hours of the rendering itself for an amount of audio.
+pub fn work_hours(audio_seconds: f64, model: ModelSize) -> f64 {
     let ratio = match model {
         ModelSize::Large => 0.8,
         ModelSize::Small => 0.5,
     };
-    SETUP_HOURS + audio_seconds / 3600.0 * ratio
+    audio_seconds / 3600.0 * ratio
+}
+
+/// Estimated hours of rental for an amount of audio.
+pub fn estimated_hours(audio_seconds: f64, model: ModelSize) -> f64 {
+    SETUP_HOURS + work_hours(audio_seconds, model)
 }
 
 pub const MIXED_WARNING: &str = "Some lines of this episode were made on this laptop and the \

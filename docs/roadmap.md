@@ -14,8 +14,11 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Training parameters behind the presets** — the detail presets (quick, standard, detailed, maximum) need their epochs, checkpoints and other training settings fixed by measurement, because the time and cost shown to the owner depend on them (source: 0.2.0, training questions plan).
 - **Per-line emotion tag in the editor** — each script line gets an emotion tag passed to the speech model; first check whether the upstream model accepts an instruction input. Emotions are recorded from 0.2.0, the tag comes later (source: 0.2.0, owner decision, architecture plan).
 - **Overlap cut-point marks** — the overlap and interruption marks are built; choosing the exact cut position of an interruption is postponed: the cut is at the middle of the previous turn (business decision D42) (source: 0.3.0, postponed from the 0.3.0 request).
-- **Screen reader access** — the 0.4.0 native window has no accessibility support (screen readers); add it once the window is in use (source: 0.4.0, architecture future work).
+- **Screen reader access** — the 0.4.0 native window has no accessibility support (screen readers); add it once the window is in use, and give the recording step an accessibility tree (source: 0.4.0, architecture future work; recording step from 0.5.0, architecture future work).
 - **Per-sentence tone mark** — a tone mark on each sentence of a script, after the 0.4.0 emotional styles (source: 0.4.0, architecture future work).
+- **Microphone detection rule** — the audio list shows only input devices by name prefixes; a microphone whose name matches none of the raw-name prefixes can still pass the filter, so the rule needs refining (source: 0.5.0, business REQ-123).
+- **Forecast-time model for Check costs** — the forecast time to complete a training or cloud render needs a model based on the chosen options and files (source: 0.5.0, business REQ-131).
+- **Training speed setting** — the speed setting changes to `training_speed` with `gpu` and `hours_per_epoch` fields (source: 0.5.0, architecture future work).
 
 ## Performance
 
@@ -25,6 +28,8 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Cost of long jobs** — longer recordings and detailed training presets can cost more than the 6 USD per job default, which then blocks the job until the owner raises it in Settings; the default may need a new value after measurement (source: 0.2.0, risk).
 - **Take length cap** — a take is capped at 60 s and a recording has no total limit; revisit the cap if long takes are needed (source: 0.2.0, accepted deviation).
 - **Estimate constants** — the setup time, the epoch factor, the 15-minute idle limit and the 30 sentences per style and language are estimates until the first trial run; the trial run replaces them with measured values (source: 0.2.0, architecture plan).
+- **Speed table per GPU model** — the training speed is one table per GPU model, to be measured (source: 0.5.0, architecture future work).
+- **Measured upload speed** — the 2.5 MB/s upload speed and the render upload size used by Check costs are estimates; replace them with measured values (source: 0.5.0, architecture future work).
 
 ## Quality
 
@@ -57,6 +62,7 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **GPU.ai billing start and cost unit** — whether billing starts before `running`, and the currency of `cost_cents`, are unverified (source: 0.4.0, architecture future work).
 - **Live checks for 0.3.0** — the on-machine destroy timer, the speech recogniser on real imported recordings (pause and match thresholds are estimates) and sleep blocking on macOS and Windows (never run) must be verified on real machines (source: 0.3.0, live-check list).
 - **Download cut at the end of the window** — a download still running when the window ends is cut and its result is lost; the way to keep it (wait for the download, or extend the window) is to be decided (source: 0.3.0, known limitation).
+- **Owner acceptance of 0.5.0** — live on the owner's laptop: the recording screens and the microphone list on ALSA; one training resumed after closing the app; one Check costs estimate against the amount billed; save and download dialogs on macOS and Windows are checked by CI only, so a manual check follows when a machine is available (source: 0.5.0, owner acceptance and architecture future work).
 
 ## Packaging
 

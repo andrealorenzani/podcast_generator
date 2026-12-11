@@ -18,7 +18,7 @@ use crate::store::{
 };
 use crate::text::Language;
 
-const META: &str = "voice.json";
+pub(crate) const META: &str = "voice.json";
 const REFERENCE: &str = "reference.wav";
 const CHECKPOINT: &str = "checkpoint";
 /// Limits of an imported file.

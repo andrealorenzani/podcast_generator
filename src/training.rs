@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 pub use choices::{
     ASSUMED_HOURS_PER_EPOCH, Detail, NEEDS, Plan, TrainingInput, chosen_languages, estimated_hours,
-    measured_hours_per_epoch, model_gb,
+    fixed_hours, measured_hours_per_epoch, model_gb, work_hours,
 };
 pub use readiness::{Need, Readiness, readiness};
 

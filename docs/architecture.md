@@ -20,6 +20,7 @@ Status: 0.1.0 to 0.3.0 are built (see the [changelog](changelog.md)). 0.4.0 is i
 - [architecture-components.md](architecture-components.md): components, data flow, interfaces, storage layout, job model, start-up.
 - [architecture-ui.md](architecture-ui.md): native window: toolkit choice, structure, threads, editor, script document, platform launchers (0.4.0).
 - [architecture-providers.md](architecture-providers.md): GPU providers: trait, deadlines, confirmations, access, status (0.4.0). The comparison itself is in the git-ignored `docs/provider-comparison.md`.
+- [architecture-recording.md](architecture-recording.md): 0.5.0 design of the training data folder, the recording step, the rental and training forms, Check costs and text saving (planned).
 - [architecture-security.md](architecture-security.md): threat model, controls, secrets, cost safety, privacy, supply chain.
 - [architecture-quality.md](architecture-quality.md): non-functional targets (speed, memory, reliability, portability), test strategy, MSRV.
 - [architecture-dependencies.md](architecture-dependencies.md): Rust crates and Python packages with licence, version and reason; rejected options.
@@ -63,11 +64,17 @@ The module architecture of the code: `docs/code-architecture.md` (written by the
 | Linux keyring and sleep | `keyring-core` with the D-Bus store and `dbus` for the sleep inhibit on Linux; no `keepawake`: `caffeinate` on macOS and a PowerShell helper on Windows (ADR-048) | Removes the zbus 5 stack flagged by the audit (ADR-046) |
 | Window toolkit dependencies (0.4.0) | `eframe` without `accesskit`; `cargo tree -i zbus` checked in the gate | `accesskit_unix` brings zbus 5 (ADR-046 policy, T66) |
 | Results on the rented machine | No storage; download and SHA-256 check, then destroy; the machine ends itself at its deadline (the window end, or the run-time limit plus window for GPU.ai) | Owner's answers (2026-12-11); see [download window](architecture-cloud-storage.md) |
+| Training data folder (0.5.0, planned) | `training-data/<voice name>/` in the data folder; a voice is found by its identifier inside the folder; one-time move from `recordings/`; no take is deleted by the app | Owner's wording of REQ-121/122; a hand-renamed folder is still found (ADR-068) |
+| Recording step (0.5.0, planned) | Completion bar, style row, sentence panel with histogram; microphones only, from the input direction and device type of `cpal` | Pure progress and histogram functions, tested headless (ADR-069, ADR-070) |
+| Rental and training forms (0.5.0, planned) | One dropdown model: provider values from the offers, app values fixed; default from the last settings that fit, else the cheapest; the quote's values are used at rental | Owner's REQ-130 and the best-default rule D72 (ADR-071) |
+| Check costs (0.5.0, planned) | Existing formulas plus upload time; forecast shown as a range, speed measured per GPU model; creates nothing | REQ-131 and R7 (ADR-072) |
+| Text saving (0.5.0, planned) | Save writes the current format atomically; format change reformats with pure functions and refuses when the text has errors | REQ-133, REQ-134 (ADR-073) |
 
 Full decision records (context, alternatives, reasons) are in the architect's notes; the table above is the public summary.
 
 ## Open points
 
+- 0.5.0 owner answers (settled): Q1 a provider field with no choice is read-only ("provider decides"), the app's own fields stay dropdowns (REQ-130); Q2 takes of a deleted voice are kept and listed as "takes without a voice", deleted only with "Delete takes" and a confirmation; Q3 edits made to `script.md` outside the app are read when the recording step opens, at training and at import matching (REQ-119). No open question remains for 0.5.0.
 - 0.4.0 owner answers (2026-12-11): Q1 GPU.ai: one deadline = run-time limit + window, warned in the quote; Q2 Packet.ai: rental with the risk confirmation each time, no upper bound when the laptop is off; Q3 RunPod: offered, flagged, confirmation until the live check; Q4 launchers: Linux desktop entry, macOS application bundle and Windows shortcut built by CI, installers later.
 - 0.4.0 [verify live, owner-approved, not in tests]: RunPod container-exit termination and the `PUBLIC_KEY` path; GPU.ai deadline timing from `running`, billing start, SSH fields and cost currency, and the registration and removal of the account key; Packet.ai access details (`connection`), the standing key and any timer; Vast.ai billing endpoint and units; scoped keys.
 - 0.4.0 [verify]: bundled font licences (R-S25); the window's Linux packages in CI (R-S28); the macOS bundle and the Windows shortcut on their systems (R-S34); measured editor latency and window start on the owner's laptop.

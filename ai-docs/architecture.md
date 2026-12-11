@@ -3,23 +3,30 @@
 ## Index of human docs
 - docs/architecture.md § Architecture — L1-6 (6 lines)
 - docs/architecture.md § Overview — L7-17 (11 lines)
-- docs/architecture.md § Sub-documents — L18-29 (12 lines)
-- docs/architecture.md § Main technical decisions — L30-68 (39 lines; 0.4.0 rows: launchers, GPU providers, GPU.ai deadline, Packet.ai, RunPod, rented access)
-- docs/architecture.md § Open points — L69-81 (13 lines; 0.4.0 owner answers L71)
+- docs/architecture.md § Sub-documents — L18-30 (13 lines; 0.5.0 recording sub-doc L23)
+- docs/architecture.md § Main technical decisions — L31-74 (44 lines; 0.4.0 rows: launchers, GPU providers, GPU.ai deadline, Packet.ai, RunPod, rented access; 0.5.0 rows at the end of the table, before L75)
+- docs/architecture.md § Open points — L75-88 (14 lines; 0.5.0 questions L77; 0.4.0 owner answers after it)
 - docs/architecture-components.md § Components, data flow and interfaces — L1-4 (4 lines)
-- docs/architecture-components.md § Components — L5-45 (41 lines; providers/gpuai, providers/packetai rows)
-- docs/architecture-components.md § Data flow — L46-82 (37 lines)
+- docs/architecture-components.md § Components — L5-45 (41 lines; providers/gpuai, providers/packetai rows; recording, text, cost, audio rows edited for 0.5.0)
+- docs/architecture-components.md § Data flow — L46-82 (37 lines; script document step 2 at L79 has the 0.5.0 note)
 - docs/architecture-components.md § Interfaces — L83-92 (10 lines)
-- docs/architecture-components.md § Storage layout — L93-110 (18 lines)
-- docs/architecture-components.md § Job model — L111-118 (8 lines)
-- docs/architecture-components.md § Start-up — L119-124 (6 lines)
+- docs/architecture-components.md § Storage layout — L93-111 (19 lines; training-data rows)
+- docs/architecture-components.md § Job model — L112-119 (8 lines)
+- docs/architecture-components.md § Start-up — L120-125 (6 lines)
 - docs/architecture-ui.md § User interface: native window (0.4.0) — L1-4 (4 lines)
 - docs/architecture-ui.md § Choice — L5-11 (7 lines)
 - docs/architecture-ui.md § Structure — L12-18 (7 lines)
 - docs/architecture-ui.md § Threads and updates — L19-24 (6 lines)
 - docs/architecture-ui.md § Dialogue editor — L25-30 (6 lines)
 - docs/architecture-ui.md § Script as a markdown document (0.4.0) — L31-38 (8 lines)
-- docs/architecture-ui.md § Start-up and platform — L39-43 (5 lines; launcher per OS L42)
+- docs/architecture-ui.md § Recording, forms and text (0.5.0, planned) — L39-45 (7 lines)
+- docs/architecture-ui.md § Start-up and platform — L46-50 (5 lines; launcher per OS L48)
+- docs/architecture-recording.md § Recording, training data and forms (0.5.0 design) — L1-4 (4 lines)
+- docs/architecture-recording.md § Training data folder — L5-14 (10 lines; ADR-068)
+- docs/architecture-recording.md § Recording step — L15-23 (9 lines; ADR-069, ADR-070)
+- docs/architecture-recording.md § Training and rental forms — L24-31 (8 lines; ADR-071, ADR-072)
+- docs/architecture-recording.md § Text — L32-36 (5 lines; ADR-073)
+- docs/architecture-recording.md § Requirements in this design — L37-39 (3 lines)
 - docs/architecture-providers.md § GPU providers: design (0.4.0) — L1-4 (4 lines)
 - docs/architecture-providers.md § Design — L5-14 (10 lines)
 - docs/architecture-providers.md § Status in 0.4.0 — L15-25 (11 lines; table with the deadline and confirmation per provider)
@@ -58,6 +65,7 @@ Refresh with `scripts/doc-index.sh <file>` after any change of a managed file (l
 
 ## AI sub-documents (same owner)
 - ai-docs/architecture-plan-0.4.0.md — technical plan 0.4.0 (PLAN and REFINE 2026-12-11): decisions T52-T68, ordered steps 1-21 with test names, NFR, risks R-S20..R-S34, owner answers, future work.
+- ai-docs/architecture-plan-0.5.0.md — technical plan 0.5.0 (PLAN 2026-12-11): built-today facts, decisions T69-T80, ADR-068..074 summary, NFR, risks R-S35..S41, 16 ordered steps with test names, owner questions Q1-Q3 with options.
 - ai-docs/architecture-providers.md — GPU provider facts with sources and dates (2026-12-11), 0.4.0 decision table per provider, and the obligations passed to the product manager (REQ-105, REQ-111, REQ-112 wording per provider). Git-ignored; source of docs/provider-comparison.md (Documenter).
 - ai-docs/architecture-vast-api.md — Vast.ai endpoints, offer fields, estimate formulas, client design, labels and catch-up (L1-end).
 - ai-docs/architecture-vast-storage.md — Vast.ai storage facts 2026-12-11 and the closed decision Q-S (no storage).
@@ -75,7 +83,7 @@ Refresh with `scripts/doc-index.sh <file>` after any change of a managed file (l
 - Numbering gaps are unused (business rule). Next free ID: REQ-120 [check after the product manager's rewrite].
 
 ## Component map
-ui → app (only). app → jobs, text, actors, recording, voices, settings, cost, rental, imports, providers, secrets. generation → engine (python_env), audio (timeline), text, jobs; imports → audio, engine (transcribe), voices, jobs; training → rental, providers, ssh, cost, voices, audio, jobs, recording (readiness); rental → providers, ssh, cost, jobs; cloud_render → rental, ssh, cost, generation pieces; providers → trait GpuProvider with capability rows; providers/vast (built), providers/runpod, providers/gpuai, providers/packetai (0.4.0); secrets → launch (placement guard); system → Linux: dbus sleep inhibit and launcher entry; macOS/Windows: caffeinate and PowerShell helper; notify-rust, sysinfo, open. CI only: macOS bundle and Windows shortcut (`.github/workflows/build.yml`). Full table: docs/architecture-components.md. No web, no axum, no storage component (ADR-047).
+ui → app (only). app → jobs, text, actors, recording, voices, settings, cost, rental, imports, providers, secrets. generation → engine (python_env), audio (timeline), text, jobs; imports → audio, engine (transcribe), voices, jobs; training → rental, providers, ssh, cost, voices, audio, jobs, recording (readiness); rental → providers, ssh, cost, jobs; cloud_render → rental, ssh, cost, generation pieces; providers → trait GpuProvider with capability rows; providers/vast (built), providers/runpod, providers/gpuai, providers/packetai (0.4.0); secrets → launch (placement guard); system → Linux: dbus sleep inhibit and launcher entry; macOS/Windows: caffeinate and PowerShell helper; notify-rust, sysinfo, open. CI only: macOS bundle and Windows shortcut (`.github/workflows/build.yml`). Full table: docs/architecture-components.md. No web, no axum, no storage component (ADR-047). 0.5.0 additions: recording::folder (training-data, ADR-068), recording::progress, audio::check histogram, text render/reformat, cost::forecast, app choice model (ADR-069..074); no new dependency edge (app still the only caller of the modules listed).
 
 ## NFR targets (full list: docs/architecture-quality.md)
 - Speed: ≤5 h processing per audio hour (REQ-007), measured on laptop; planning risk 3-10x [estimate].
@@ -86,9 +94,11 @@ ui → app (only). app → jobs, text, actors, recording, voices, settings, cost
 - 0.4.0 window: first window <2 s [estimate]; no port opened (test); idle no repaint; running job repaint ≤1 Hz; recording meter 20 Hz.
 - Loudness -16 LUFS; clip 3-15 s; peaks -12..-6 dBFS guidance.
 - 0.3.0 [estimate]: overlap assembly 1 h of episode <30 s; MP3 decode 1 h <60 s; import cap 512 MiB per file; transcript match <1 min CPU per 10 min; 100% downloaded results SHA-256 checked before destroy; worst-case job cost = price x (run-time limit + download window), window 1-24 h, preset 3 h; 0.4.0 GPU.ai: deadline = whole hours of (run-time limit + window).
+- 0.5.0 [estimate]: recording screen repaint at take change only, bar <1 ms for 1,000 sentences; histogram of a 60 s take <10 ms; training-data scan <100 ms for 100 voices; Save text of 1,000 turns <100 ms; upload estimate 2.5 MB/s (20 Mbit/s); forecast range 0.7x..1.5x.
 - Coverage ≥85% line, 100% feature (rule 7b).
 
 ## Crate shortlist (latest at 2026-12-11; exact in Cargo.lock)
+0.5.0 changes: none. cpal 0.18.2 (`DeviceTrait::description()`, `DeviceDirection`, `DeviceType`) for the microphone rule; egui-file-dialog 0.17.0 save mode for Save text and Download script; no crate for forecast, progress, histogram or migration (std only).
 0.4.0 changes: eframe 0.38.0 (MIT/Apache-2.0; default-features off; glow, x11, wayland, clipboard, links; MSRV 1.95; no accesskit, no wgpu); egui 0.38.0 (via eframe, MIT/Apache); egui-file-dialog 0.17.0 (MIT, egui 0.38); pulldown-cmark 0.13.6 (MIT, default-features off); egui_kittest 0.38.0 dev (MIT/Apache, default-features off, check zbus); removed: axum 0.8.9 (and its multipart feature), tokio as direct dependency (stays via reqwest 0.13.5 and hyper); `open` 5.4.5 and `notify-rust` 4.19.0 kept (notify-rust uses zbus 6.6.0, not the advisory version). No crate added for the providers (REST via reqwest, SSH via system `ssh`/`scp`, JSON via serde_json); no crate for the macOS bundle or Windows shortcut (CI scripts). Rejected 0.4.0: iced 0.14.0, slint 1.19.1, gpui 0.3.0, webview toolkits, egui_commonmark (not needed), rfd, accesskit (zbus 5 via accesskit_unix 0.24.2), wgpu (build size).
 Kept from 0.3.0: serde 1.0.230 / serde_json 1.0.157 (MIT/Apache); quick-xml 0.42.0 (MIT); reqwest 0.13.5 rustls (MIT/Apache); keyring-core 1.1.0 and store crates (MIT/Apache, ADR-048; MSRV 1.88; Linux `dbus-secret-service-keyring-store`); secrecy 0.10.3 (MIT/Apache); cpal 0.18.2 (Apache-2.0, MSRV 1.85); rtrb 0.4.1 (MIT/Apache); hound 3.5.1 (Apache-2.0); rubato 5.1.1 (MIT); ebur128 0.1.11 (MIT); mp3lame-encoder 0.3.0 (LGPL-3.0, MSRV 1.85); symphonia 0.6.1 (MPL-2.0, MSRV 1.85, feature `mp3` only); dbus 0.9.12 (Apache-2.0/MIT, Linux only; needs libdbus-1-dev); rust-embed 8.14.0 (MIT); sysinfo 0.40.5 (MIT); notify-rust 4.19.0 (MIT/Apache, MSRV 1.89); open 5.4.5 (MIT); dirs 7.0.0 (MIT/Apache); uuid 1.29.3 (MIT/Apache); sha2 0.11.3 (MIT/Apache, MSRV 1.88); tar 0.4.46 (MIT/Apache); flate2 1 (MIT/Apache); tracing 0.1.44 / tracing-subscriber 0.3.23 (MIT); thiserror 2.0.21 (MIT/Apache); tempfile 3.27.0 dev (MIT/Apache). Removed in 0.3.0: keepawake, keyring 4.2 (ADR-046, ADR-048).
 Dev tools (not in Cargo.toml): cargo-deny (MIT/Apache, gate, ADR-040); cargo-llvm-cov (coverage script).
@@ -165,6 +175,15 @@ Drift to fix at step 19: Cargo.toml has `keyring-core = "1.0.0"` while ADR-048 a
 - ADR-066 (0.4.0, owner's answer Q4 2026-12-11) Launchers: Linux desktop entry (ADR-054) written by the app; macOS: CI builds `Podcast Generator.app` (Info.plist, binary, unsigned), zipped into the release; Windows: CI builds `Podcast Generator.lnk` beside `podcast_generator.exe` in the Windows archive; neither tested by the owner; per-user installers later (roadmap); no code signing (cost; later owner decision). Alt: the app writes the bundle and shortcut at start-up (rejected by owner's choice of CI); installers (later). Reason: REQ-001 on each platform with the least app code. Consequence: R-S34.
 - ADR-067 (0.4.0, T68) Ledger and reserve rule: reserve = price x (run-time limit + window) for every provider, whole hours for GPU.ai; Packet.ai reserve is labelled "not a bound"; spending limit gates new rentals on the reserve; real amount replaces the reserve after the destroy (or the estimate for Packet.ai). Alt: reserve only the run-time limit (rejected: window unbounded). Reason: REQ-011 and REQ-106 with one formula.
 
+## ADRs 0.5.0 (PLAN; detail and tests in ai-docs/architecture-plan-0.5.0.md)
+- ADR-068 (0.5.0, T69/T70, D68) Training data folder: `training-data/<voice name>/` in the data folder, name passes REQ-051 rules (compared ignoring case); voice identity = UUID in `set.json` (scan at start-up and on open); one-time move `recordings/<id>/` -> `training-data/<name>/` per voice (rename, never copy or delete; failure keeps the old folder); missing folder reported, restart only by owner's confirmation; duplicate UUID refused; rename = folder rename, then `set.json` and `voice.json` atomic writes. Alt: folder named by UUID (rejected: owner's REQ-121/122 wording, no way to find takes by name); keep `recordings/` (rejected: REQ-121). Reason: owner's wording; hand renames survive (R26). Consequence: voice names become path components (exception to "paths never from user text"); Q2 settled = A (takes kept).
+- ADR-069 (0.5.0, T72/T73, D69) Completion and histogram as pure functions: `recording::progress` (MIN 30 = REQ-023/D30; red < 30, yellow >= 30 and incomplete, green complete; bar weighted by sentence count; first missing sentence selected); `audio::check::level_histogram` (12 bins of 5 dB, -60..0 dBFS, plus peak; one pass per shown take). Cached per take change. Alt: per-take colours (rejected: REQ-124 wording), waveform (not asked). Reason: testable headless; no per-frame cost.
+- ADR-070 (0.5.0, T74, R27) Microphone list: cpal `input_devices()` with direction Input or Duplex, type Microphone, Headset or Unknown, a 48 kHz input config with >=1 channel; Speaker, Headphones, Virtual excluded; name de-duplicated; description failure keeps the input-config rule; empty result falls back to all inputs with a note. Alt: name heuristics (rejected: differs per OS); no metadata (rejected: lists speakers). Consequence: ALSA raw `hw:` entries may remain (R-S37, owner check).
+- ADR-071 (0.5.0, T75, D72, Q1 settled = A) Choice model in `app` (`Choice<T>`: options, default, source provider or app). Provider fields from offers; app fields fixed lists; default: last settings for that provider when they fit, else cheapest fitting (ties reliability, price); rental uses only the quoted values (a changed value refuses before any create). Alt: free-text fields (rejected: REQ-130); provider lists cached for the session (rejected: stale). Reason: REQ-130, D72, ADR-018.
+- ADR-072 (0.5.0, T76, T80, REQ-131, R7) Forecast: `cost::forecast` = existing training/render formulas + upload (bundle bytes / 2.5 MB/s [estimate]); range 0.7x..1.5x [estimate]; speed = `training_speed {gpu, hours_per_epoch}` measured on the same GPU model, else ASSUMED, labelled. Check costs reads offers only, never creates or quotes. Alt: one global measured speed (rejected: differs per GPU); a new benchmark run (rejected: costs a rental). Reason: REQ-131, REQ-010.
+- ADR-073 (0.5.0, T77, T78, D70, D71) Text and script document: `text::render` and `text::reformat` pure (refuses on error diagnostics, REQ-043); Save text = save dialog + atomic write, buffer kept; script document: written at creation, downloaded from Record externally with a save dialog, 0.4.0 open button removed; read-back per Q3 (plan default A). Alt: auto-save into episode folder (rejected: REQ-133 chosen place); keep open button (rejected: D71). Reason: REQ-117, 118, 133, 134.
+- ADR-074 (0.5.0, T79) Render form shares the rental Choice model (provider, GPU, memory, disk, max price, max run time, waiting time, Check costs); training-only options (passes, languages, trial, speech model, batch, learning rate) not shown for render. Alt: identical form with unused fields (rejected: misleading). Reason: REQ-132, REQ-095 (voice keeps model size). PM to confirm reading.
+
 ## Open items
 - Owner answers 2026-12-11 closed Q1-Q4 (ADR-063, ADR-064, ADR-065, ADR-066). Owner to be told in the command's report: (a) GPU.ai writes one public key to the owner's account per rental (ADR-063); (b) Packet.ai uses the owner's standing account key, not a one-off key (ADR-064, REQ-105 wording).
 - [verify live, owner-approved, not in tests] Vast.ai billing endpoint and units (offer memory, disk); SSH port fields; on-instance timer and the download-window destroy (ADR-012, ADR-047); scoped keys; prepaid rules; image digest. 0.4.0: RunPod container-exit terminate and `PUBLIC_KEY` path (ADR-065); GPU.ai countdown start, billing before `running`, account key registration and removal, SSH host and port fields, currency of `cost_cents` (ADR-063); Packet.ai `connection` schema, `name` in the list, standing key, no timer (ADR-064).
@@ -172,6 +191,8 @@ Drift to fix at step 19: Cargo.toml has `keyring-core = "1.0.0"` while ADR-048 a
 - [verify] VoiceDesign checkpoint separate download; weights licences on model pages before first download.
 - [verify 0.3.0] faster-whisper `base` size and CPU speed on the laptop; `dbus` 0.9.12 and `symphonia` 0.6.1 maintenance at each release.
 - [verify 0.4.0] bundled font licences (R-S25); eframe feature names at build (`glow`, `x11`, `wayland`, `clipboard`, `links`); `egui_kittest` default features without zbus; RunPod catalog `price` unit (USD per hour); macOS bundle and Windows shortcut on their systems (R-S34).
+- 0.5.0 owner answers (settled, REFINE): Q1 = A (REQ-130 provider field with no choice: read-only "provider decides"; app fields stay dropdowns); Q2 = A (takes of a deleted voice kept, "Delete takes" with confirmation); Q3 = A (script.md edits outside the app are read at recording step opening, training and import matching). No open owner question for 0.5.0.
+- 0.5.0 [verify on laptop]: microphone rule on ALSA (R-S37); egui-file-dialog save mode and the owner's screens (R24, R-S39); migration of the owner's takes (R-S35, owner backs up first).
 - Speed fallback: C runtime cannot load fine-tuned voices yet (ADR-005).
 - Closed: Q-S (owner, 0.3.0) answered 2026-12-11 → ADR-047. 0.4.0 Q1-Q4 answered 2026-12-11 → ADR-063..066.
 - Obligations for the product manager (REQ-105, REQ-111, REQ-112 wording per provider): ai-docs/architecture-providers.md § Obligations passed to the product manager.
@@ -180,6 +201,7 @@ Drift to fix at step 19: Cargo.toml has `keyring-core = "1.0.0"` while ADR-048 a
 - 0.1.0 built and committed (plan: ai-docs/architecture-plan-0.1.0.md).
 - 0.2.0 built and committed (plan: ai-docs/architecture-plan-0.2.0.md); ADR-028..040.
 - 0.3.0 built and committed (plan and REFINE: ai-docs/architecture-plan-0.3.0.md); ADR-041..048; ADR-045 superseded by ADR-047.
+- 0.5.0 PLAN (2026-12-11, target version 0.5.0): plan ai-docs/architecture-plan-0.5.0.md; ADR-068..074; T69-T80; docs/architecture-recording.md (new human sub-doc); docs/architecture.md, -components.md, -ui.md updated. Three SEVERE questions settled by the owner as the plan defaults (REFINE, Q1-Q3 = A). No new crate; cpal 0.18.2 description API and egui-file-dialog save mode checked in the registry source.
 - 0.4.0 PLAN (2026-12-11, target version 0.4.0): plan ai-docs/architecture-plan-0.4.0.md; ADR-049..062; ADR-002, 003, 019, 042 superseded.
 - 0.4.0 REFINE (2026-12-11, owner's answers): ADR-057 superseded by ADR-063 (GPU.ai rental, Q1 B), ADR-064 (Packet.ai rental, Q2 B), ADR-065 (RunPod offered and flagged, Q3 A), ADR-066 (launchers, Q4 C); ADR-067 (reserve rule); plan updated (T52-T68, steps 1-21, R-S31..S34). Not built. No open owner question.
 - Drift found in notes: ADR-026 said 1.89 while Cargo.toml and docs said 1.95 (fixed by ADR-034 at release); `keyring-core` version drift (see crate shortlist). Vast.ai notes in architecture-vast-api.md unchanged.

@@ -21,7 +21,7 @@ use uuid::Uuid;
 pub use cloud::{CloudProvider, Offers, RealProviders};
 pub use episodes::{EncodeOptions, EpisodeText};
 pub use instances::{Costs, InstanceState, RentedInstance};
-pub use voices::{RecordingView, ScriptView};
+pub use voices::{RecordingView, ScriptView, TrainingDataView};
 
 use crate::actors::{Actor, ActorInput, Actors, Voice};
 use crate::cost::{Ledger, QuoteBook};
@@ -83,6 +83,8 @@ pub struct App {
     uv: Option<UvRelease>,
     timing: Timing,
     launcher_dir: Option<PathBuf>,
+    /// What the move of the 0.4.0 takes folders could not do.
+    folder_problems: Vec<String>,
 }
 
 /// Everything the main window shows.
@@ -95,6 +97,7 @@ pub struct Overview {
     pub episodes: Vec<Episode>,
     pub voices: Vec<VoiceMeta>,
     pub recordings: Vec<RecordingView>,
+    pub training_data: crate::app::voices::TrainingDataView,
 }
 
 /// A provider as shown in Settings.
@@ -139,6 +142,15 @@ impl App {
             .collect();
         let jobs = JobManager::open(data.clone(), parts.system.clone())?;
         let ledger = Ledger::new(data.ledger_file());
+        // The takes folders of 0.4.0 move to training-data once; nothing is copied or deleted.
+        let moved = crate::recording::folder::migrate(&data);
+        if moved.moved > 0 {
+            tracing::info!("moved {} takes folders to training-data", moved.moved);
+        }
+        for problem in &moved.problems {
+            tracing::warn!("takes folder: {problem}");
+        }
+        crate::recording::folder::repair_names(&data);
         // Takes that were being recorded when the app last stopped.
         match crate::recording::recover_takes(&data) {
             Ok(0) => {}
@@ -163,6 +175,7 @@ impl App {
             uv: parts.uv,
             timing: parts.timing,
             launcher_dir: parts.launcher_dir,
+            folder_problems: moved.problems,
             data,
         }))
     }
@@ -229,6 +242,7 @@ impl App {
             episodes: episode::list(&self.data)?,
             voices: crate::voices::list(&self.data)?,
             recordings: self.recordings()?,
+            training_data: self.training_data_view(),
         })
     }
 
@@ -392,5 +406,9 @@ fn desktop_entry(program: &std::path::Path) -> Result<String> {
     ))
 }
 
+#[cfg(test)]
+mod cost_tests;
+#[cfg(test)]
+mod recording_tests;
 #[cfg(test)]
 mod tests;

@@ -5,9 +5,11 @@
 //!
 //! Paths are built only from [`Uuid`] values and fixed names, never from user text.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -20,15 +22,20 @@ use crate::error::{Result, invalid};
 #[derive(Debug, Clone)]
 pub struct DataDir {
     root: PathBuf,
+    /// Where the takes folder of each voice was last found (see `recording::folder`).
+    folders: Arc<Mutex<HashMap<Uuid, PathBuf>>>,
 }
 
 impl DataDir {
     /// Opens (and creates with mode 0700) the data folder.
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
-        let data = DataDir { root: root.into() };
+        let data = DataDir {
+            root: root.into(),
+            folders: Arc::default(),
+        };
         create_private_dir(&data.root)?;
         for sub in [
-            "recordings",
+            "training-data",
             "voices",
             "episodes",
             "jobs",
@@ -68,11 +75,29 @@ impl DataDir {
     pub fn python(&self) -> PathBuf {
         self.root.join("python")
     }
-    pub fn recordings(&self) -> PathBuf {
+    /// The folder of 0.4.0 takes (`recordings/<id>`); only the migration reads it.
+    pub fn legacy_recordings(&self) -> PathBuf {
         self.root.join("recordings")
     }
+    /// One folder per voice, named with the voice name (`training-data/<name>`).
+    pub fn training_data(&self) -> PathBuf {
+        self.root.join("training-data")
+    }
+    /// The takes folder of a voice, found by the voice identifier inside it. A voice
+    /// without a folder gets a path that does not exist.
     pub fn recording(&self, id: Uuid) -> PathBuf {
-        self.recordings().join(id.to_string())
+        crate::recording::folder::locate(self, id)
+    }
+    pub(crate) fn remember_folder(&self, id: Uuid, path: Option<PathBuf>) {
+        let mut known = self.folders.lock().unwrap_or_else(|e| e.into_inner());
+        match path {
+            Some(path) => known.insert(id, path),
+            None => known.remove(&id),
+        };
+    }
+    pub(crate) fn known_folder(&self, id: Uuid) -> Option<PathBuf> {
+        let known = self.folders.lock().unwrap_or_else(|e| e.into_inner());
+        known.get(&id).cloned()
     }
     pub fn voices(&self) -> PathBuf {
         self.root.join("voices")

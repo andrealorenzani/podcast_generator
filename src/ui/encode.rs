@@ -74,6 +74,25 @@ impl Studio {
         });
     }
 
+    /// Check costs for rendering: the time and cost on the offer the form starts from.
+    pub fn check_costs_for_render(&mut self) {
+        let Some(id) = self.edit.id else { return };
+        self.edit.save(&self.app);
+        self.encode.panel.check = None;
+        let Some(input) = self.attempt(self.encode.panel.input(false)) else {
+            return;
+        };
+        let Ok(input) = serde_json::from_value(input) else {
+            return;
+        };
+        self.spawn(move |app| {
+            let check = serde_json::to_value(app.check_costs_render(id, &input)?)?;
+            Ok(Box::new(move |s: &mut Studio| {
+                s.encode.panel.set_check(check)
+            }))
+        });
+    }
+
     pub fn price_render(&mut self) {
         let Some(id) = self.edit.id else { return };
         let Some(input) = self.attempt(self.encode.panel.input(true)) else {
@@ -211,7 +230,15 @@ impl Studio {
                             self.encode.panel.quote = None;
                         }
                     });
-                    ui.weak("The speech model is the one your voices were made with.");
+                    ui.weak("The speech model is the one your voices were made with: it cannot be changed here.");
+                    if ui
+                        .button("Check costs")
+                        .on_hover_text("The time and cost to expect, before anything is rented.")
+                        .clicked()
+                    {
+                        self.check_costs_for_render();
+                    }
+                    rent::draw_check(ui, &self.encode.panel);
                 }
                 let label = if self.encode.cloud {
                     "Show offers and cost"

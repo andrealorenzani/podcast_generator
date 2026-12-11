@@ -38,6 +38,32 @@ pub fn dbfs(amplitude: f64) -> f64 {
     20.0 * amplitude.max(1e-6).log10()
 }
 
+/// Bins of the level histogram: 5 dB each, from -60 to 0 dBFS.
+pub const HISTOGRAM_BINS: usize = 12;
+const BIN_DB: f64 = 5.0;
+const FLOOR_DB: f64 = -60.0;
+
+/// How the level of a take is spread: the number of 20 ms frames in each 5 dB bin from
+/// -60 to 0 dBFS (quieter frames go in the first bin), and the peak in dBFS.
+pub fn level_histogram(audio: &Audio) -> ([u32; HISTOGRAM_BINS], f64) {
+    let frame = (audio.rate as usize / 50).max(1);
+    let mut bins = [0u32; HISTOGRAM_BINS];
+    let mut peak = 0.0f32;
+    for chunk in audio.samples.chunks(frame) {
+        let mut power = 0.0f64;
+        for s in chunk {
+            power += f64::from(*s).powi(2);
+            peak = peak.max(s.abs());
+        }
+        let level = dbfs((power / chunk.len() as f64).sqrt());
+        let bin = ((level - FLOOR_DB) / BIN_DB)
+            .floor()
+            .clamp(0.0, (HISTOGRAM_BINS - 1) as f64);
+        bins[bin as usize] += 1;
+    }
+    (bins, dbfs(f64::from(peak)))
+}
+
 pub fn analyse(audio: &Audio) -> Report {
     let frame = (audio.rate as usize / 50).max(1); // 20 ms
     let mut levels: Vec<f64> = audio
@@ -157,6 +183,33 @@ pub fn generation_flags(audio: &Audio, text: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::testkit::{speech, tone};
+
+    // covers: REQ-126
+    #[test]
+    fn histogram_bins_and_peak_of_a_take() {
+        // One second at a constant -20 dBFS, then half a second of silence, then full scale.
+        let mut samples = vec![0.1f32; 1000];
+        samples.extend(vec![0.0; 500]);
+        samples.extend(vec![1.0; 20]);
+        let audio = Audio {
+            samples,
+            rate: 1000,
+        };
+        let (bins, peak) = level_histogram(&audio);
+        assert_eq!(bins[8], 50, "{bins:?}");
+        assert_eq!(bins[0], 25);
+        assert_eq!(bins[HISTOGRAM_BINS - 1], 1);
+        assert_eq!(bins.iter().sum::<u32>(), 76);
+        assert!(peak.abs() < 0.01);
+        assert_eq!(
+            level_histogram(&Audio {
+                samples: vec![],
+                rate: 1000
+            })
+            .0,
+            [0; HISTOGRAM_BINS]
+        );
+    }
 
     fn messages(audio: &Audio) -> Vec<Warning> {
         take_warnings(&analyse(audio))

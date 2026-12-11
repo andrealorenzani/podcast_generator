@@ -3,15 +3,15 @@
 ## Index of docs/code*.md
 
 - docs/code.md § Code — L1-8 (8 lines)
-- docs/code.md § Build and run — L9-32 (24 lines)
-- docs/code.md § Test — L33-56 (24 lines)
-- docs/code.md § Conventions — L57-68 (12 lines)
-- docs/code.md § Python files — L69-79 (11 lines)
+- docs/code.md § Build and run — L9-35 (27 lines)
+- docs/code.md § Test — L36-59 (24 lines)
+- docs/code.md § Conventions — L60-71 (12 lines)
+- docs/code.md § Python files — L72-82 (11 lines)
 - docs/code-modules.md § Code: modules and patterns — L1-2 (2 lines)
 - docs/code-modules.md § Layers — L3-9 (7 lines)
-- docs/code-modules.md § Modules — L10-34 (25 lines)
-- docs/code-modules.md § Main patterns — L35-84 (50 lines)
-- docs/code-modules.md § No server — L85-90 (6 lines)
+- docs/code-modules.md § Modules — L10-35 (26 lines)
+- docs/code-modules.md § Main patterns — L36-109 (74 lines)
+- docs/code-modules.md § No server — L110-115 (6 lines)
 
 ## Module map (src/)
 
@@ -20,8 +20,9 @@
 - providers.rs: ProviderKind {Vast, GpuAi, PacketAi, RunPod} (serde lowercase, ALL, code, from_code, note), Capabilities {deadline: Deadline::{InstanceKey, Server{shared}, ScriptExit, Nothing}, billing, verified_live, access: Access::{OneOff, Standing}}, needs_risk_confirmation(), risks(). providers/http.rs: ApiClient (https or 127.0.0.1 only, no redirects, retry on idempotent calls, key redaction), numeric_id (sha256 -> < 2^53), rows/as_text/amount/rfc3339. providers/{gpuai,runpod,packetai}.rs: adapters implementing vast::CloudApi, one `BASE_URL`, parse defensively. Vast stays in vast.rs.
 - vast.rs: CloudApi trait (search_offers, create_instance(CreateSpec{.., public_key, max_seconds, wait_seconds}), list_instances, destroy_instance, charges, credit, defaults standing_key() and forget(label)), Offer.provider.
 - app.rs: Parts (outside traits; provider_keyrings), App (new() recovers .part takes), key_store/set_provider_key/keyed_providers, overview, settings, actors, ensure_launcher, open_file. app/episodes.rs: voices resolution, preview, speed check, encode, lines, export. app/voices.rs: recording, ScriptView/voice_script/reset_script/open_script, import_file (64 KiB pieces, limit-injectable import_file_limited), choose/export. app/cloud.rs: CloudProvider::connect(kind,key), RealProviders, search() over keyed providers (OfferRef{provider,id}), training_offers/quote/start_training(quote,upload,risk), render_offers/cloud_quote/cloud_encode(.., risk), confirm() refuses without accept_risk BEFORE consuming the quote. app/instances.rs: instances/instances_of(kind), destroy_instance(provider,id), catch_up -> catch_up_provider(kind, records) (calls api.forget), costs.
-- recording.rs (+ device.rs cpal, take_file.rs, scripts.rs: 11 styles x 30 sentences x it/en). recording/script_doc.rs: script.md (`## Italiano`/`## English`, `# <Style>: <direction>`, `- sentence`), hand-written line parser, ids built-in if text unchanged else `{lang}-{style}-e{sha256[..8]}`, 4 MB / 400 char caps, write refuses overwrite without flag, sentences(data,set,language) falls back to built-in.
+- recording.rs (+ device.rs cpal: Candidate/Direction/Kind -> `microphones()` pure rule, Listing{devices, note}; take_file.rs; scripts.rs: 11 styles x 30 sentences x it/en; folder.rs: training-data scan/locate/create/save/migrate/repair_names/rename/troubles/start_again/orphans/delete_voice/delete_takes, `.index.json` copy of set.json; progress.rs: pure completion/next_missing, MIN_PER_STYLE 30). RecordingSet.deleted (serde default). DataDir::recording(id) = folder::locate (cache `folders` Arc<Mutex<HashMap>>; miss -> scan; none -> `training-data/<uuid>` that does not exist). create_set validates the name with actors::validate_name (no spaces). recording/script_doc.rs: script.md (`## Italiano`/`## English`, `# <Style>: <direction>`, `- sentence`), hand-written line parser, ids built-in if text unchanged else `{lang}-{style}-e{sha256[..8]}`, 4 MB / 400 char caps, write refuses overwrite without flag, sentences(data,set,language) falls back to built-in.
 - text/ (parse, overlap/interrupt marks, insert_turn, rename_in_text; plain, yaml (hand written), xml), audio.rs + audio/{check,export,decode,cut,timeline}.rs, engine.rs, generation.rs, imports.rs (Script::new(data,set,language), Upload::with_limit), training.rs (+choices, readiness), rental.rs (onstart(kind, key, max, wait): Vast timer / RunPod ssh+wait+exit 0 / GPU.ai ssh+sleep loop / Packet.ai empty; Rental::run records provider, uses api.standing_key()), rental/{record,transfer}.rs (Record.provider), cost.rs (Quote.deadline_hours, risks, needs_risk_confirmation; GPU.ai worst case = price x ceil(max+wait) hours; QuoteBook::needs_risk_confirmation(id); Ledger), ssh.rs, cloud_render.rs, voices.rs, models.rs, jobs.rs, python_env.rs, store.rs (provider_key_file), secrets.rs (SystemKeyring{service,user}: vast() / of(kind)), settings.rs, actors.rs, episode.rs, system.rs (open_path), error.rs.
+- choices.rs: Choice<T>{options, default, source Provider|App, read_only "provider decides: ..."}, Choices, best_offer(offers, last_rental), build(offers, keyed, rental, best). cost.rs: forecast(Work{setup,work,download,upload_bytes,basis}, offer, disk, model_gb) -> Forecast{hours, low/high (0.7/1.5), parts, cost(_low/_high), basis}. settings.rs: Config.training_speed {gpu, hours_per_epoch} (+ legacy training_hours_per_epoch read-only fallback, cleared by remember_speed), last_rental (set in App::confirm). app/cloud.rs: CostCheck, check_costs_training/render (offers read-only, zero creates), Offers.choices. text/render.rs: render(turns, format), reformat(text, from, to, actors). app/voices.rs: StepView, Histogram, TrainingDataView, recording_step (repairs names, bar, next), take_histogram, rename_voice, delete_recording_voice, delete_takes, start_again, download_script (open_script removed). app/episodes.rs: reformat_text, save_text_file (write_atomic). ui/record.rs: recording step (bar painter, style buttons with neon outline, histogram widget, Record externally). ui.rs Pick::{DownloadScript, SaveText} use the save dialog.
 - testkit.rs (+ testkit/cloud.rs FakeCloud + FakeVastServer on axum, testkit/servers.rs: FakeServer on std TcpListener, fakes gpuai()/runpod()/packetai() keyed `good-key`).
 
 ## Patterns and why
@@ -48,7 +49,8 @@ SPDX header; errors via error::{invalid, refused, failed}; messages tell the own
 - testkit::recorded_set and ready_set (122 clips, Italian only: set `training.english = false` in UI tests). `[profile.test] opt-level = 2` keeps them fast.
 - FakeShells behaviour: stall + finish_job(), damaged_uploads, cut_downloads, damaged_downloads, fetched_offsets().
 - tests/secret_scan.rs (scans the whole folder; also provider-key shapes, REQ-114; .gitignore names, REQ-116), tests/no_listener.rs (REQ-001).
-- Run: `scripts/limited.sh cargo test --lib <module>::`. Last full run (0.4.0): 264 lib tests, 91.6% lines.
+- Run: `scripts/limited.sh cargo test --lib -- <module>::`. Last full run (0.4.0): 264 lib tests, 91.6% lines. 0.5.0 specific runs only (no full run yet): app::, ui::tests, recording::, imports::, text::, audio::, training::, cost::, choices::, cloud_render:: pass; fmt and clippy -D warnings clean.
+- Test files added in 0.5.0: src/app/recording_tests.rs, src/app/cost_tests.rs; folder tests in recording/folder.rs; progress in recording/progress.rs; choices.rs; text/tests.rs (render/reformat); ui/tests.rs (recording screen, popups).
 
 ## Known debt
 
@@ -183,3 +185,23 @@ SPDX header; errors via error::{invalid, refused, failed}; messages tell the own
 - REQ-118: ui/tests.rs
 - REQ-119: recording/script_doc.rs, ui/tests.rs
 - REQ-120: ui/tests.rs
+
+## 0.5.0 requirement -> test map
+
+- REQ-020: app::recording_tests::recording_step_reports_bar_and_panel, ui::tests::recording_screen_shows_bar_style_row_and_panel (+ older ui::tests::recording_screen_shows_meter_and_missing_minutes)
+- REQ-095, REQ-130: choices::tests (default_prefers_last_settings_that_fit, options_come_from_the_offers, provider_without_a_field_follows_q1), app::cost_tests (rental_uses_quoted_values_only, offers_start_from_the_last_rental_and_fill_the_dropdowns)
+- REQ-117, REQ-118, REQ-127: ui::tests (script_document_written_at_voice_creation, external_download_uses_chosen_path, record_externally_offers_download_only)
+- REQ-121: recording::folder::tests (found by id, migration x2, missing, duplicates), recording::progress::tests::resume_starts_at_first_sentence_without_take, app::recording_tests::old_takes_folders_move_at_start_and_no_take_is_lost, script_edits_outside_the_app_count (Q3)
+- REQ-122: folder tests (safe names, rename x3, deleted voice), app::recording_tests (rename, takes without a voice), ui::tests::rename_and_delete_voice_from_the_recording_step
+- REQ-123: recording::device::tests (3). REQ-124/125: recording::progress::tests. REQ-126: audio::check::tests::histogram_bins_and_peak_of_a_take + the screen test
+- REQ-128, REQ-129: ui::tests::training_popup_has_one_line_of_options, advanced_options_have_hover_text. REQ-131: cost::tests::forecast_has_parts_and_range, app::cost_tests (check_costs_creates_nothing, assumed_speed_label..., measured_speed_used_only_for_same_gpu, the_old_speed_key_is_read_once_and_replaced). REQ-132: ui::tests::render_popup_shows_window_and_worst_case, app::tests::a_half_done_episode...
+- REQ-133: app::recording_tests::save_is_atomic, ui::tests::save_text_writes_current_format_and_keeps_buffer. REQ-134: text::tests (render_round_trips_each_format, reformat_keeps_turns_and_marks_only, unreadable_text_is_not_changed), ui::tests::a_format_change_rewrites_the_text_or_shows_the_problem
+
+## 0.5.0 debt and gotchas
+
+- Deviations from the plan: Choice is generic but the form (ui) reads it as JSON; text::reformat takes the actor names (plain text needs them); Check costs is its own button next to "Show offers and cost"; render upload is 100 MB per voice (estimate); resumed trainings (take_up) write the speed with the GPU of the last confirmed rental.
+- Migration names: a 0.4.0 voice name that breaks the actor rules is made valid (`My voice!` -> `My_voice_`) and set.json is rewritten; a taken name leaves the old folder and lists a problem.
+- Test helpers recorded_set/ready_set both create "Andrea": one set per DataDir (names are unique ignoring case).
+- R-S37 done: raw ALSA names (hw:, plughw:, sysdefault:, front:, surround, dsnoop:, iec958:, hdmi:, usbstream:) are moved to Listing.hidden when a named microphone is listed; the default stays; the UI re-adds a hidden one only if it was the chosen device. Not tried on real hardware.
+- Layout of the new screens was never seen on a screen; headless frames only (R-S39).
+- ui/voices.rs was split: the recording step is ui/record.rs.
