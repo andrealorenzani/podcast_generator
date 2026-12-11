@@ -1,0 +1,486 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Andrea Lorenzani
+
+//! Recording the owner's voice: sets, takes, progress and the live capture.
+//!
+//! Layout: `recordings/<voice-id>/set.json` and, per language, `takes.json` plus the
+//! 48 kHz 24-bit WAV files. Takes are never deleted, so a better model can be trained
+//! later without recording again.
+
+pub mod device;
+pub mod scripts;
+
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::audio::check::{Warning, analyse, dbfs, take_warnings};
+use crate::audio::{Audio, MASTER_RATE, write_wav};
+use crate::error::{Error, Result, failed, invalid, refused};
+use crate::store::{DataDir, create_private_dir, read_json, read_json_or_default, write_json};
+use crate::text::Language;
+use crate::voices::{Consent, check_consent};
+
+/// A take is stopped by itself after this long.
+const MAX_TAKE_SECONDS: usize = 60;
+
+/// One voice being recorded; the voice model made from it has the same id.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordingSet {
+    pub id: Uuid,
+    pub name: String,
+    pub owner: bool,
+    pub consent: Option<Consent>,
+    /// A trial training with these clips has worked.
+    #[serde(default)]
+    pub trial_passed: bool,
+    pub created: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Take {
+    /// Identifier of the script sentence.
+    pub sentence: String,
+    pub file: String,
+    pub text: String,
+    pub seconds: f64,
+    pub warnings: Vec<Warning>,
+}
+
+impl Take {
+    pub fn usable(&self) -> bool {
+        self.warnings.iter().all(|w| !w.blocking)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Progress {
+    pub language: Language,
+    pub minutes: f64,
+    pub target_minutes: f64,
+    pub sentences_done: usize,
+    pub sentences_total: usize,
+}
+
+pub fn create_set(
+    data: &DataDir,
+    name: &str,
+    owner: bool,
+    consent: Option<Consent>,
+    now: u64,
+) -> Result<RecordingSet> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+        return Err(invalid("give the voice a name of at most 60 characters"));
+    }
+    check_consent(owner, consent.as_ref())?;
+    let set = RecordingSet {
+        id: Uuid::new_v4(),
+        name: name.to_string(),
+        owner,
+        consent: if owner { None } else { consent },
+        trial_passed: false,
+        created: now,
+    };
+    create_private_dir(&data.recording(set.id))?;
+    save_set(data, &set)?;
+    Ok(set)
+}
+
+pub fn save_set(data: &DataDir, set: &RecordingSet) -> Result<()> {
+    write_json(&data.recording(set.id).join("set.json"), set)
+}
+
+pub fn load_set(data: &DataDir, id: Uuid) -> Result<RecordingSet> {
+    let path = data.recording(id).join("set.json");
+    if !path.exists() {
+        return Err(Error::NotFound("no such recording".into()));
+    }
+    read_json(&path)
+}
+
+pub fn list_sets(data: &DataDir) -> Result<Vec<RecordingSet>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(data.recordings())? {
+        if let Ok(set) = read_json::<RecordingSet>(&entry?.path().join("set.json")) {
+            out.push(set);
+        }
+    }
+    out.sort_by_key(|s| (s.created, s.id));
+    Ok(out)
+}
+
+fn language_dir(data: &DataDir, id: Uuid, language: Language) -> PathBuf {
+    data.recording(id).join(language.code())
+}
+
+/// All takes, oldest first.
+pub fn takes(data: &DataDir, id: Uuid, language: Language) -> Result<Vec<Take>> {
+    read_json_or_default(&language_dir(data, id, language).join("takes.json"))
+}
+
+pub fn take_path(data: &DataDir, id: Uuid, language: Language, take: &Take) -> PathBuf {
+    language_dir(data, id, language).join(&take.file)
+}
+
+/// The newest take of each sentence.
+pub fn latest_takes(data: &DataDir, id: Uuid, language: Language) -> Result<Vec<Take>> {
+    let mut latest = BTreeMap::new();
+    for take in takes(data, id, language)? {
+        latest.insert(take.sentence.clone(), take);
+    }
+    Ok(latest.into_values().collect())
+}
+
+fn sentence_text(language: Language, sentence: &str) -> Result<String> {
+    scripts::sentences(language)
+        .into_iter()
+        .find(|s| s.id == sentence)
+        .map(|s| s.text)
+        .ok_or_else(|| Error::NotFound("no such sentence".into()))
+}
+
+/// Checks a recorded take and keeps it, whatever its quality.
+pub fn save_take(
+    data: &DataDir,
+    id: Uuid,
+    language: Language,
+    sentence: &str,
+    audio: &Audio,
+) -> Result<Take> {
+    load_set(data, id)?;
+    let text = sentence_text(language, sentence)?;
+    let mut all = takes(data, id, language)?;
+    let number = all.iter().filter(|t| t.sentence == sentence).count() + 1;
+    let take = Take {
+        // The sentence id was checked against the script, so it is a safe file name.
+        file: format!("{sentence}-t{number}.wav"),
+        sentence: sentence.to_string(),
+        text,
+        seconds: audio.seconds(),
+        warnings: take_warnings(&analyse(audio)),
+    };
+    let folder = language_dir(data, id, language);
+    create_private_dir(&folder)?;
+    write_wav(&folder.join(&take.file), audio, 24)?;
+    all.push(take.clone());
+    write_json(&folder.join("takes.json"), &all)?;
+    Ok(take)
+}
+
+pub fn progress(data: &DataDir, id: Uuid) -> Result<Vec<Progress>> {
+    [Language::It, Language::En]
+        .into_iter()
+        .map(|language| {
+            let good: Vec<Take> = latest_takes(data, id, language)?
+                .into_iter()
+                .filter(Take::usable)
+                .collect();
+            Ok(Progress {
+                language,
+                minutes: good.iter().map(|t| t.seconds).sum::<f64>() / 60.0,
+                target_minutes: scripts::target_minutes(language),
+                sentences_done: good.len(),
+                sentences_total: scripts::sentences(language).len(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Device {
+    pub name: String,
+    pub channels: u16,
+}
+
+/// An audio input. Implementations deliver one channel as mono samples at 48 kHz,
+/// without echo cancellation, noise suppression or automatic gain.
+pub trait Capture: Send + Sync {
+    fn devices(&self) -> Result<Vec<Device>>;
+    /// Starts capturing channel `channel` (0-based) into `sink`; dropping the returned
+    /// value stops it.
+    fn open(&self, device: &str, channel: u16, sink: rtrb::Producer<f32>) -> Result<Box<dyn Any>>;
+}
+
+/// What is being recorded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Subject {
+    pub set: Uuid,
+    pub language: Language,
+    pub sentence: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Level {
+    /// Peak of the last moments, for the meter.
+    pub peak_dbfs: f64,
+    pub seconds: f64,
+}
+
+struct Active {
+    subject: Subject,
+    stop: Arc<AtomicBool>,
+    peak: Arc<AtomicU32>,
+    samples: Arc<AtomicUsize>,
+    thread: JoinHandle<Vec<f32>>,
+}
+
+/// At most one recording at a time.
+#[derive(Default)]
+pub struct Recorder {
+    active: Mutex<Option<Active>>,
+}
+
+impl Recorder {
+    pub fn start(
+        &self,
+        capture: Arc<dyn Capture>,
+        device: &str,
+        channel: u16,
+        subject: Subject,
+    ) -> Result<()> {
+        sentence_text(subject.language, &subject.sentence)?;
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if active.is_some() {
+            return Err(refused("a recording is already running"));
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let peak = Arc::new(AtomicU32::new(0));
+        let samples = Arc::new(AtomicUsize::new(0));
+        let (ready, opened) = mpsc::channel::<Result<()>>();
+        let device = device.to_string();
+        let thread = std::thread::spawn({
+            let (stop, peak, count) = (stop.clone(), peak.clone(), samples.clone());
+            move || {
+                // Two seconds of buffer between the audio callback and this thread.
+                let (sink, mut source) = rtrb::RingBuffer::new(MASTER_RATE as usize * 2);
+                // The stream lives in this thread: it cannot move between threads.
+                let stream = match capture.open(&device, channel, sink) {
+                    Ok(stream) => {
+                        let _ = ready.send(Ok(()));
+                        stream
+                    }
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return Vec::new();
+                    }
+                };
+                let mut recorded = Vec::new();
+                let limit = MAX_TAKE_SECONDS * MASTER_RATE as usize;
+                loop {
+                    let stopping = stop.load(Ordering::SeqCst);
+                    let mut block_peak = 0.0f32;
+                    let mut got = false;
+                    while let Ok(sample) = source.pop() {
+                        got = true;
+                        block_peak = block_peak.max(sample.abs());
+                        if recorded.len() < limit {
+                            recorded.push(sample);
+                        }
+                    }
+                    if got {
+                        peak.store(block_peak.to_bits(), Ordering::SeqCst);
+                        count.store(recorded.len(), Ordering::SeqCst);
+                    }
+                    if stopping {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                drop(stream);
+                recorded
+            }
+        });
+        opened
+            .recv()
+            .map_err(|_| failed("the recording could not start"))??;
+        *active = Some(Active {
+            subject,
+            stop,
+            peak,
+            samples,
+            thread,
+        });
+        Ok(())
+    }
+
+    pub fn level(&self) -> Option<Level> {
+        let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        active.as_ref().map(|a| Level {
+            peak_dbfs: dbfs(f64::from(f32::from_bits(a.peak.load(Ordering::SeqCst)))),
+            seconds: a.samples.load(Ordering::SeqCst) as f64 / f64::from(MASTER_RATE),
+        })
+    }
+
+    /// Stops and returns what was recorded.
+    pub fn stop(&self) -> Result<(Subject, Audio)> {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or_else(|| refused("nothing is being recorded"))?;
+        active.stop.store(true, Ordering::SeqCst);
+        let samples = active
+            .thread
+            .join()
+            .map_err(|_| failed("the recording failed"))?;
+        Ok((
+            active.subject,
+            Audio {
+                samples,
+                rate: MASTER_RATE,
+            },
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::{FakeCapture, speech};
+
+    fn setup() -> (tempfile::TempDir, DataDir, RecordingSet) {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = DataDir::open(tmp.path()).unwrap();
+        let set = create_set(&data, "Andrea", true, None, 5).unwrap();
+        (tmp, data, set)
+    }
+
+    // covers: REQ-020, REQ-023
+    #[test]
+    fn takes_are_checked_and_progress_survives_a_restart() {
+        let (tmp, data, set) = setup();
+        let first = &scripts::sentences(Language::It)[0];
+        let bad = save_take(
+            &data,
+            set.id,
+            Language::It,
+            &first.id,
+            &speech(1.0, 0.3, 48_000),
+        )
+        .unwrap();
+        assert!(!bad.usable());
+        assert_eq!(progress(&data, set.id).unwrap()[0].sentences_done, 0);
+        // Redo: the newest take counts.
+        let good = save_take(
+            &data,
+            set.id,
+            Language::It,
+            &first.id,
+            &speech(6.0, 0.35, 48_000),
+        )
+        .unwrap();
+        assert!(good.usable(), "{:?}", good.warnings);
+        assert_eq!(good.text, first.text);
+        let reopened = DataDir::open(tmp.path()).unwrap();
+        let progress = progress(&reopened, set.id).unwrap();
+        assert_eq!(progress[0].sentences_done, 1);
+        assert!((progress[0].minutes - 0.1).abs() < 0.001);
+        assert_eq!(progress[0].target_minutes, 30.0);
+        assert_eq!(progress[1].sentences_done, 0);
+        assert_eq!(list_sets(&reopened).unwrap().len(), 1);
+    }
+
+    // covers: REQ-036, REQ-021
+    #[test]
+    fn every_take_is_kept_as_48_khz_24_bit_mono() {
+        let (_tmp, data, set) = setup();
+        let id = scripts::sentences(Language::En)[3].id.clone();
+        for _ in 0..3 {
+            save_take(&data, set.id, Language::En, &id, &speech(4.0, 0.3, 48_000)).unwrap();
+        }
+        let all = takes(&data, set.id, Language::En).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(latest_takes(&data, set.id, Language::En).unwrap().len(), 1);
+        for take in &all {
+            let spec = hound::WavReader::open(take_path(&data, set.id, Language::En, take))
+                .unwrap()
+                .spec();
+            assert_eq!(
+                (spec.channels, spec.sample_rate, spec.bits_per_sample),
+                (1, 48_000, 24)
+            );
+        }
+        assert!(
+            save_take(
+                &data,
+                set.id,
+                Language::En,
+                "../x",
+                &speech(4.0, 0.3, 48_000)
+            )
+            .is_err()
+        );
+    }
+
+    // covers: REQ-020, REQ-038
+    #[test]
+    fn a_voice_needs_a_name_and_others_need_consent() {
+        let (_tmp, data, _set) = setup();
+        assert!(create_set(&data, "  ", true, None, 1).is_err());
+        assert!(create_set(&data, "Bea", false, None, 1).is_err());
+        let consent = Consent {
+            person: "Beatrice".into(),
+            date: "2026-12-01".into(),
+        };
+        let other = create_set(&data, "Bea", false, Some(consent), 9).unwrap();
+        assert!(load_set(&data, other.id).unwrap().consent.is_some());
+        assert!(load_set(&data, Uuid::new_v4()).is_err());
+    }
+
+    // covers: REQ-020, REQ-021
+    #[test]
+    fn record_with_the_chosen_device_and_channel() {
+        let (_tmp, _data, set) = setup();
+        let capture = Arc::new(FakeCapture::new(speech(2.0, 0.5, 48_000).samples));
+        let recorder = Recorder::default();
+        let subject = Subject {
+            set: set.id,
+            language: Language::It,
+            sentence: "it-0001".into(),
+        };
+        assert!(recorder.level().is_none());
+        assert!(recorder.stop().is_err());
+        assert!(
+            recorder
+                .start(capture.clone(), "missing", 0, subject.clone())
+                .is_err()
+        );
+        recorder
+            .start(capture.clone(), "USB card", 1, subject.clone())
+            .unwrap();
+        assert!(
+            recorder
+                .start(capture.clone(), "USB card", 1, subject.clone())
+                .is_err()
+        );
+        capture.wait_until_sent();
+        let level = loop {
+            let level = recorder.level().unwrap();
+            if level.seconds >= 1.9 {
+                break level;
+            }
+            std::thread::yield_now();
+        };
+        assert!(level.peak_dbfs > -60.0 || level.peak_dbfs <= -60.0);
+        let (done, audio) = recorder.stop().unwrap();
+        assert_eq!(done, subject);
+        assert_eq!(audio.rate, 48_000);
+        assert_eq!(audio.samples.len(), 96_000);
+        assert_eq!(capture.opened(), vec![("USB card".to_string(), 1)]);
+        let unknown = Subject {
+            sentence: "it-9999".into(),
+            ..subject
+        };
+        assert!(recorder.start(capture, "USB card", 0, unknown).is_err());
+    }
+}

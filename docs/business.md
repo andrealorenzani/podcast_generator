@@ -1,3 +1,91 @@
 # Business
 
-Not written yet.
+Index of the business documents. Detail is in the sub-documents linked below.
+
+## Purpose
+
+A program that runs on one laptop and turns a written dialogue into a podcast audio file, in Italian or English. The voices are the owner's own voice (a voice model trained once from his recordings), other voices trained the same way, or voices described in words. The owner writes the episode in a large text editor, presses **Encode**, and gets the audio later, on the laptop or on a rented cloud GPU.
+
+The podcast is meant to earn money, so every model and library shipped must allow commercial use.
+
+## Users
+
+- **Owner (only user in 0.1.0):** Andrea Lorenzani, on one laptop (HP Pavilion 15, Ubuntu 24.04, Intel i7-1065G7 with 4 cores, 15 GiB RAM, no usable GPU, 56 GB free disk at planning time). He records with a professional microphone and an external audio card.
+- Other people, other computers and multi-user use are not planned for 0.1.0.
+
+## Problems solved
+
+- Writing a multi-speaker episode without recording every line by hand.
+- Recording the owner's voice **once**, then reusing it for every episode ("train once, reuse").
+- Keeping the cost of rented GPUs under control (price, time and total spending limits, guaranteed destruction of rented machines).
+- Keeping the episode text safe while it is written (autosave, undo, resume after a crash).
+
+## Features
+
+Each feature is a set of requirements (REQ lines) in the sub-documents.
+
+| Area | What it does | Document |
+|---|---|---|
+| Local app and settings | One local program with a web page on 127.0.0.1, desktop launcher, key storage, settings, dependency install, local speed check | this file, section Requirements |
+| Cost safety and cloud | Price and time limits, confirmation, destruction of rented machines, leftover check, cloud rendering | [business-cloud.md](business-cloud.md) |
+| Voices | Recording, training on a rented GPU, listen and choose, saved voices, backup, consent | [business-voices.md](business-voices.md) |
+| Editor and episodes | Main window, three text formats, actors, rendering on the laptop, disclosure note | [business-editor.md](business-editor.md) |
+
+## Requirements
+
+- REQ-001 (implemented): The app is one local program: it serves its web page on 127.0.0.1 only, a desktop launcher opens that page, and no terminal is needed to use it.
+- REQ-002 (implemented): The Vast.ai API key is kept in the system keyring, or in a file readable only by the owner (mode 0600); it is never written to a log and never sent to a rented machine.
+- REQ-003 (implemented): The Settings popup holds the Vast.ai API key, the Vast.ai credit, the cost limits (REQ-011), the dependency install (REQ-004), the disk check (REQ-004), the local speed check (REQ-005), the model size (REQ-006) and the pronunciation list (REQ-071).
+- REQ-004 (implemented): The app installs the Python environment with pinned versions in one action, and before installing it checks that at least 35 GB of disk space is free (the planning estimate is 20-35 GB).
+- REQ-005 (implemented): The app measures the local generation speed and memory use of the chosen model and shows the ratio of processing time to audio time.
+- REQ-006 (implemented): The model size is selectable: Qwen3-TTS 1.7B Base (default) or 0.6B Base, both Apache-2.0.
+- REQ-007 (implemented): Local generation takes at most 5 hours per hour of audio on the owner's laptop; when a measured job is slower, the app says so and offers cloud rendering (REQ-080) without switching by itself.
+- REQ-008 (implemented): The app works only with Italian and English: scripts, text normalisation and pronunciation lists exist for these two languages.
+
+## Key decisions
+
+- **Scope of 0.1.0:** the full plan is implemented in one version (owner's request). The plan's stop points ("decide after phase 0 and phase 2") become acceptance steps for the owner after the release, not gates in the code. Live paid steps (one real rental, one cloud render) are run by the owner with his approval; automated tests use a fake Vast.ai server only.
+- **Local first:** generation runs on the laptop by default; cloud rendering is an explicit per-episode choice.
+- **Train once:** generation never starts a training; training runs only when the owner asks (REQ-033 in the voices document).
+- **Model:** Qwen3-TTS 1.7B Base (Italian and English, Apache-2.0) is the first choice; 0.6B is selectable (REQ-006).
+- **Rejected models:** XTTS-v2 (Coqui Public Model License, non-commercial); Piper (not natural enough for the owner). Chatterbox Multilingual (MIT, licence and Italian quality to verify) is the fallback and is **not** built in 0.1.0.
+- **Text formats:** plain text (`Name:`), YAML (`discussion` list) and XML (actor name as tag), all read into the same list of turns.
+- **Actors:** at most 5; each is a voice model or a voice description, never both.
+- **Licence rule:** every shipped model and library must allow commercial use; the licence of the third-party C runtime for local generation is not verified and is an open question (see the roadmap).
+- **Disclosure:** exports carry a note that the voices are synthetic (REQ-079); the legal rules of podcast platforms and of the EU artificial-intelligence regulation are the owner's responsibility and are not checked by the app.
+- **Cost defaults (assumption):** maximum price 0.60 USD per hour, maximum run time 6 hours, spending limit 5 USD per job; all editable in Settings.
+
+## Out of scope for 0.1.0
+
+- Overlapping speech and interruptions between actors.
+- Several users, accounts, online publishing or podcast hosting.
+- Systems other than Ubuntu 24.04 on the owner's laptop (other platforms may build but are not tested).
+- Chatterbox fallback and any model other than Qwen3-TTS.
+- Legal checks (consent validity, platform disclosure rules).
+- Automatic switching between local and cloud rendering.
+
+## Delivery phases (from the plan)
+
+| Phase | Work | Done when | Money |
+|---|---|---|---|
+| 0. Local test | Record 1-2 minutes; clone without training in both languages; invented second voice; speed and RAM for 1.7B and 0.6B | Owner has heard samples and seen real speed figures (speed check REQ-005) | No |
+| 1. Editor and recorder | Local server, main window, three text formats, Settings, recording step, Italian and English scripts | The same dialogue is read correctly in all three formats; both sets recorded | No |
+| 2. Training | Vast.ai client, cost limits, training scripts, rest of the training popup, model files and backup | A saved voice runs on the laptop; no instance left | Yes (one real rental, owner approval) |
+| 3. Encoding | Encoding popup (local), several actors, description voices, queue, resume, export | A 10-minute episode with a trained and a described voice survives an interruption and completes, in each language | No |
+| 4. Cloud encoding | "Send to Vast.ai" choice | The same episode renders in the cloud; no instance left | Yes (owner approval) |
+| 5. Polish | Pronunciation list, redo a line, usability pass, install script, README | Usable without a terminal | No |
+
+Acceptance that tests cannot check: the voice sounds like the owner and natural (owner listens); the dialogue is read correctly; the laptop speed meets REQ-007 on the real machine.
+
+## Known limitations (expected for 0.1.0)
+
+- Voice quality and naturalness are judged by listening only.
+- Local speed is unknown until measured on the owner's laptop.
+- Vast.ai behaviour (instance timer, key scopes, host names) is to be confirmed against the live service.
+- Live rentals are not exercised by automated tests.
+
+## Sub-documents
+
+- [business-voices.md](business-voices.md): recording, training, saved voices, consent, cost safety and cloud use.
+- [business-cloud.md](business-cloud.md): cost safety, rented machines, leftover check, cloud rendering.
+- [business-editor.md](business-editor.md): main window, text formats, actors, rendering, disclosure.

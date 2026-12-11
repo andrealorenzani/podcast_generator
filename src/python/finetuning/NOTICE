@@ -1,0 +1,9 @@
+These files come from the finetuning/ folder of Qwen3-TTS
+(https://github.com/QwenLM/Qwen3-TTS), commit 022e286b98fbec7e1e916cb940cdf532cd9f488e,
+Copyright 2026 The Alibaba Qwen team, licensed under the Apache License 2.0 (see LICENSE).
+
+Changes made for Voice Podcast, only in sft_12hz.py:
+- new option --attn_implementation (default "sdpa") instead of the fixed
+  "flash_attention_2", which needs a package that is not in the pinned image;
+- the TensorBoard logging of the Accelerator is removed, it is not used.
+dataset.py and prepare_data.py are unchanged.

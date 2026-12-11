@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="session-token" content="{{TOKEN}}">
+  <title>Voice Podcast</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <div id="leftovers" class="banner" hidden></div>
+  <div id="window">
+    <main>
+      <nav id="actor-bar" aria-label="Actors"></nav>
+      <div id="episode-bar">
+        <select id="episode-list" aria-label="Episode"></select>
+        <button id="new-episode" type="button">New</button>
+        <label>Title <input id="title" maxlength="200"></label>
+        <label>Language
+          <select id="language">
+            <option value="it">Italian</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+        <label>Format
+          <select id="format">
+            <option value="auto">Detect</option>
+            <option value="plain">Plain text</option>
+            <option value="yaml">YAML</option>
+            <option value="xml">XML</option>
+          </select>
+        </label>
+        <button id="find" type="button">Find and replace</button>
+      </div>
+      <div id="editor"></div>
+      <footer id="status-line">
+        <span id="status-format"></span>
+        <span id="status-turns"></span>
+        <span id="status-length"></span>
+        <span id="status-problems"></span>
+        <span id="status-saved"></span>
+      </footer>
+    </main>
+    <aside>
+      <h2 id="actor-count">Actors</h2>
+      <ul id="actor-list"></ul>
+      <button id="add-actor" type="button">+ Add actor</button>
+      <button id="open-settings" type="button">Settings</button>
+      <button id="open-training" type="button">Train a voice model</button>
+      <div class="spacer"></div>
+      <button id="open-encoding" type="button" class="primary">Encode episode</button>
+    </aside>
+  </div>
+  <div id="message" role="status" hidden></div>
+
+  <dialog id="actor-dialog">
+    <header><h2>Actor</h2><button type="button" class="close">Close</button></header>
+    <label>Name <input id="actor-name" maxlength="40"></label>
+    <fieldset>
+      <legend>Voice</legend>
+      <label><input type="radio" name="voice-kind" value="description" checked> Describe it</label>
+      <textarea id="actor-description" rows="3" maxlength="500" placeholder="A warm adult woman, calm, speaks slowly"></textarea>
+      <label><input type="radio" name="voice-kind" value="model"> Use a voice model</label>
+      <select id="actor-voice"></select>
+    </fieldset>
+    <button id="actor-save" type="button" class="primary">Save</button>
+  </dialog>
+
+  <dialog id="settings-dialog">
+    <header><h2>Settings</h2><button type="button" class="close">Close</button></header>
+    <section>
+      <h3>Vast.ai</h3>
+      <p id="key-status"></p>
+      <label>API key <input id="key" type="password" autocomplete="off"></label>
+      <button id="key-save" type="button">Save key</button>
+      <button id="key-delete" type="button">Delete key</button>
+      <p><button id="credit-show" type="button">Show credit</button> <span id="credit"></span></p>
+      <p class="hint">Vast.ai is prepaid: add only a small credit and keep auto top-up off.</p>
+    </section>
+    <section>
+      <h3>Cost limits</h3>
+      <label>Maximum price per hour (USD) <input id="limit-price" type="number" step="0.05" min="0.01"></label>
+      <label>Maximum run time (hours) <input id="limit-hours" type="number" step="0.5" min="0.5"></label>
+      <label>Spending limit per job (USD) <input id="limit-spend" type="number" step="0.5" min="0.5"></label>
+    </section>
+    <section>
+      <h3>Speech model</h3>
+      <select id="model-size">
+        <option value="1.7B">Qwen3-TTS 1.7B (better)</option>
+        <option value="0.6B">Qwen3-TTS 0.6B (faster)</option>
+      </select>
+    </section>
+    <section>
+      <h3>Pronunciation list</h3>
+      <p class="hint">One per line: <code>word = how to say it</code></p>
+      <label>Italian <textarea id="pron-it" rows="4"></textarea></label>
+      <label>English <textarea id="pron-en" rows="4"></textarea></label>
+    </section>
+    <button id="settings-save" type="button" class="primary">Save settings</button>
+    <section>
+      <h3>This computer</h3>
+      <p id="disk"></p>
+      <button id="install" type="button">Install the speech software</button>
+      <button id="speed" type="button">Measure the speed</button>
+      <button id="launcher" type="button">Add to the applications menu</button>
+      <button id="quit" type="button">Quit Voice Podcast</button>
+      <div id="settings-jobs" class="jobs"></div>
+    </section>
+  </dialog>
+
+  <dialog id="training-dialog" class="wide">
+    <header><h2>Train a voice model</h2><button type="button" class="close">Close</button></header>
+    <div class="tabs">
+      <button type="button" data-tab="record">1. Record</button>
+      <button type="button" data-tab="send">2. Send to Vast.ai</button>
+      <button type="button" data-tab="progress">3. Progress</button>
+      <button type="button" data-tab="choose">4. Listen and choose</button>
+      <button type="button" data-tab="voices">Saved voices</button>
+    </div>
+    <label class="voice-select">Voice <select id="recording-list"></select></label>
+
+    <section data-panel="record">
+      <details id="new-voice">
+        <summary>New voice</summary>
+        <label>Name <input id="voice-name" maxlength="60"></label>
+        <label><input id="voice-owner" type="checkbox" checked> This is my own voice</label>
+        <div id="consent" hidden>
+          <p>You need the written consent of the person.</p>
+          <label>Person's name <input id="consent-person"></label>
+          <label>Date of the consent <input id="consent-date" type="date"></label>
+        </div>
+        <button id="voice-create" type="button">Create</button>
+      </details>
+      <div class="row">
+        <label>Language
+          <select id="record-language"><option value="it">Italian</option><option value="en">English</option></select>
+        </label>
+        <label>Audio input <select id="device"></select></label>
+        <label>Channel <select id="channel"></select></label>
+      </div>
+      <p id="record-progress"></p>
+      <p id="sentence-number" class="hint"></p>
+      <p id="sentence"></p>
+      <meter id="level" min="-60" max="0" low="-18" high="-6" optimum="-9" value="-60"></meter>
+      <div class="row">
+        <button id="previous" type="button">Previous</button>
+        <button id="record" type="button" class="primary">Record</button>
+        <button id="play" type="button">Play</button>
+        <button id="next" type="button">Next</button>
+      </div>
+      <ul id="warnings"></ul>
+      <p class="hint">Use the same microphone, gain, room and distance every time. Peaks around -12 to -6 dBFS.</p>
+    </section>
+
+    <section data-panel="send" hidden>
+      <button id="check" type="button">Check the recordings</button>
+      <div id="check-result"></div>
+      <div class="row">
+        <button id="quote-trial" type="button">Price of a short trial</button>
+        <button id="quote-full" type="button">Price of the full training</button>
+      </div>
+      <div id="training-quote" class="quote"></div>
+    </section>
+
+    <section data-panel="progress" hidden>
+      <div id="training-jobs" class="jobs"></div>
+    </section>
+
+    <section data-panel="choose" hidden>
+      <div id="candidates"></div>
+    </section>
+
+    <section data-panel="voices" hidden>
+      <ul id="voice-list"></ul>
+      <h3>Import a backup</h3>
+      <label>Backup file (full path) <input id="import-file"></label>
+      <p class="hint">For a voice of another person without a consent record, fill both:</p>
+      <label>Person's name <input id="import-person"></label>
+      <label>Date of the consent <input id="import-date" type="date"></label>
+      <button id="import" type="button">Import</button>
+    </section>
+  </dialog>
+
+  <dialog id="encoding-dialog" class="wide">
+    <header><h2>Encode episode</h2><button type="button" class="close">Close</button></header>
+    <p id="encode-summary"></p>
+    <ul id="encode-errors"></ul>
+    <fieldset>
+      <label><input type="radio" name="where" value="local" checked> <strong>Encode on this laptop</strong> <span id="local-estimate"></span></label>
+      <label><input type="radio" name="where" value="cloud"> <strong>Send to Vast.ai</strong> <span id="cloud-estimate"></span></label>
+    </fieldset>
+    <button id="encode" type="button" class="primary">Start</button>
+    <div id="cloud-quote" class="quote"></div>
+    <div id="encoding-jobs" class="jobs"></div>
+    <p id="downloads"></p>
+    <ol id="lines"></ol>
+  </dialog>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>
