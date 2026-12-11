@@ -87,10 +87,12 @@ jobs:
           version=$(scripts/version.sh get)
           asset="${name}-${version}-${{ matrix.target }}${{ matrix.ext }}"
           cp "target/${{ matrix.target }}/release/${name}${{ matrix.ext }}" "$asset"
-          echo "ASSET=$asset" >> "$GITHUB_ENV"
           notes=docs/changelog.md
           for f in releases/"$version - "*/RELEASE_NOTES.md; do [[ -f "$f" ]] && notes="$f"; done
-          echo "NOTES=$notes" >> "$GITHUB_ENV"
+          {
+            echo "ASSET=$asset"
+            echo "NOTES=$notes"
+          } >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.ASSET }}

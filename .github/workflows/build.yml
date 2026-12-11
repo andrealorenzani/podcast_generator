@@ -104,12 +104,14 @@ jobs:
           version=$(scripts/version.sh get)
           asset="${name}-${version}-${{ matrix.target }}${{ matrix.ext }}"
           cp "target/${{ matrix.target }}/release/${name}${{ matrix.ext }}" "$asset"
-          echo "ASSET=$asset" >> "$GITHUB_ENV"
-          echo "NAME=$name" >> "$GITHUB_ENV"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
           notes=docs/changelog.md
           for f in releases/"$version - "*/RELEASE_NOTES.md; do [[ -f "$f" ]] && notes="$f"; done
-          echo "NOTES=$notes" >> "$GITHUB_ENV"
+          {
+            echo "ASSET=$asset"
+            echo "NAME=$name"
+            echo "VERSION=$version"
+            echo "NOTES=$notes"
+          } >> "$GITHUB_ENV"
       # An application bundle for the macOS desktop (unsigned and not tested on a real
       # Mac: the system asks to confirm the first start).
       - name: macOS application bundle
