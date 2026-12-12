@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::providers::ProviderKind;
+use crate::providers::http::{MAX_RETRY_AFTER, rate_limited, retry_after};
 use crate::secrets::Secret;
 
 pub const BASE_URL: &str = "https://console.vast.ai";
@@ -67,7 +68,7 @@ pub struct Charge {
     pub usd: f64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OfferFilter {
     pub min_gpu_ram_gb: u32,
     pub max_price_per_hour: f64,
@@ -156,9 +157,10 @@ impl VastClient {
     ) -> Result<Option<Value>> {
         let attempts = if retry { ATTEMPTS } else { 1 };
         let mut last = cloud("Vast.ai did not answer");
+        let mut asked = Duration::ZERO;
         for attempt in 0..attempts {
             if attempt > 0 {
-                std::thread::sleep(self.backoff * attempt);
+                std::thread::sleep((self.backoff * attempt).max(asked));
             }
             let mut request = self
                 .http
@@ -188,6 +190,14 @@ impl VastClient {
                     ));
                 }
                 404 => return Ok(None),
+                429 => {
+                    let seconds = retry_after(&response);
+                    if seconds > MAX_RETRY_AFTER {
+                        return Err(rate_limited("Vast.ai", seconds));
+                    }
+                    asked = Duration::from_secs(seconds);
+                    last = rate_limited("Vast.ai", seconds);
+                }
                 _ => {
                     let detail: String = response
                         .text()
@@ -199,7 +209,7 @@ impl VastClient {
                         self.key
                             .redact(&format!("Vast.ai answered {status}: {detail}")),
                     );
-                    if status != 429 && status < 500 {
+                    if status < 500 {
                         break;
                     }
                 }

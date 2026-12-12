@@ -393,7 +393,12 @@ fn count_wavs(folder: &Path) -> usize {
             if path.is_dir() {
                 count_wavs(&path)
             } else {
-                usize::from(path.extension().is_some_and(|x| x == "wav"))
+                // A cleaned copy is not another take.
+                let copy = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".clean.wav") || n.ends_with(".clean.part"));
+                usize::from(!copy && path.extension().is_some_and(|x| x == "wav"))
             }
         })
         .sum()
@@ -456,6 +461,16 @@ mod tests {
 
     fn wavs(folder: &Path) -> usize {
         count_wavs(folder)
+    }
+
+    // covers: REQ-135
+    #[test]
+    fn count_wavs_ignores_clean_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a-t1.wav", "a-t1.clean.wav", "a-t1.clean.part", "b-t1.wav"] {
+            fs::write(tmp.path().join(name), b"x").unwrap();
+        }
+        assert_eq!(count_wavs(tmp.path()), 2);
     }
 
     /// A voice as 0.4.0 stored it: `recordings/<id>/` with the takes of a set.

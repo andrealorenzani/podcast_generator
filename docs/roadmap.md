@@ -4,6 +4,14 @@ Improvements and known limits for future versions, grouped by area. Each item na
 
 ## Features
 
+- **Live check of cleaned takes** — listen to the cleaned takes against the raw ones and tune the target loudness window (source: 0.6.0, risk R28).
+- **Cleaning of older takes** — only when the owner asks: a reprocess button for takes recorded before 0.6.0, with a before and after listen; no button exists yet (source: 0.6.0, postponed from the 0.6.0 request).
+- **Cleaning queue kept across restarts** — the take cleaning queue is in memory, so cleaning not finished when the app closes is not resumed; keep the queue on disk (source: 0.6.0, known limitation).
+- **Cleaning progress and stop** — show the take cleaning progress and a stop button beyond the job card (source: 0.6.0, postponed from the 0.6.0 request).
+- **Noise verdict for takes** — when a take has no quiet pause to measure the background noise, the cleaning says so and does not reduce the noise; the recording step should show this, and REQ-137 should list it (source: 0.6.0, code review).
+- **Encoding popup wording** — rename "Send to Vast.ai" in the encoding popup to "Send to a provider" (source: 0.6.0, postponed from the 0.6.0 request).
+- **Background offer search on other providers** — live search on a provider other than Vast.ai needs the owner's approval and rate limits (source: 0.6.0, REQ-115 and D81, risk R29).
+
 - **Chatterbox Multilingual fallback** — a second local speech model, used only if Qwen3-TTS does not satisfy the owner; its licence (MIT) and Italian quality must be checked first (source: 0.1.0, rejected-model fallback, not built).
 - **Several users, accounts, online publishing and podcast hosting** — out of scope for 0.1.0 (source: 0.1.0, out of scope).
 - **Other operating systems** — only Ubuntu 24.04 on the owner's laptop is tested; the speech software install is not supported on Windows yet; other platforms may build but are not tested (source: 0.1.0, out of scope and known limitation).
@@ -30,6 +38,8 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Estimate constants** — the setup time, the epoch factor, the 15-minute idle limit and the 30 sentences per style and language are estimates until the first trial run; the trial run replaces them with measured values (source: 0.2.0, architecture plan).
 - **Speed table per GPU model** — the training speed is one table per GPU model, to be measured (source: 0.5.0, architecture future work).
 - **Measured upload speed** — the 2.5 MB/s upload speed and the render upload size used by Check costs are estimates; replace them with measured values (source: 0.5.0, architecture future work).
+- **Instant offers refresh** — the refreshed offer list reaches the screen at the existing one-second repaint; a repaint request from the search thread would show it at once (source: 0.6.0, code review).
+- **Cleaning speed and memory** — the time and the memory of take cleaning on the owner's laptop are unmeasured; measure them with a long take and set the limits from the result (source: 0.6.0, architecture future work).
 
 ## Quality
 
@@ -63,6 +73,7 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Live checks for 0.3.0** — the on-machine destroy timer, the speech recogniser on real imported recordings (pause and match thresholds are estimates) and sleep blocking on macOS and Windows (never run) must be verified on real machines (source: 0.3.0, live-check list).
 - **Download cut at the end of the window** — a download still running when the window ends is cut and its result is lost; the way to keep it (wait for the download, or extend the window) is to be decided (source: 0.3.0, known limitation).
 - **Owner acceptance of 0.5.0** — live on the owner's laptop: the recording screens and the microphone list on ALSA; one training resumed after closing the app; one Check costs estimate against the amount billed; save and download dialogs on macOS and Windows are checked by CI only, so a manual check follows when a machine is available (source: 0.5.0, owner acceptance and architecture future work).
+- **Owner acceptance after 0.6.0** — the owner listens to the cleaned takes against the raw ones (see Live check of cleaned takes) and tunes the loudness window; one live offer search on a provider other than Vast.ai, with the owner's approval (see Background offer search on other providers); a check that no instance is left (source: 0.6.0, owner acceptance plan).
 
 ## Packaging
 

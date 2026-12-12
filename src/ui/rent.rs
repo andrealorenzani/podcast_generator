@@ -53,6 +53,8 @@ pub struct Panel {
     pub provider: String,
     /// The dropdowns: options from the offers of the providers, or the app's own lists.
     pub choices: Option<Value>,
+    /// The providers with a key: state of the last search of each (REQ-140).
+    pub providers: Vec<Value>,
     /// The last Check costs.
     pub check: Option<Value>,
     /// The defaults in use, shown in the empty fields.
@@ -129,11 +131,31 @@ impl Panel {
     }
 
     pub fn set_check(&mut self, check: Value) {
+        self.providers = items(&check["providers"]).to_vec();
         self.set_choices(&check["choices"]);
         self.check = Some(check);
     }
 
+    /// A new list arrived for the one shown: the owner's pick and the price already
+    /// asked stay (a renewal never changes a quote, ADR-018).
+    pub fn refresh_offers(&mut self, offers: Value) {
+        self.providers = items(&offers["providers"]).to_vec();
+        self.set_choices(&offers["choices"]);
+        let still_there = |(provider, id): &(String, u64)| {
+            items(&offers["offers"])
+                .iter()
+                .any(|o| text(o, "provider") == provider && o["id"].as_u64() == Some(*id))
+        };
+        if !self.selected.as_ref().is_some_and(still_there) {
+            self.selected = offers["selected"]["id"]
+                .as_u64()
+                .map(|id| (text(&offers["selected"], "provider").to_string(), id));
+        }
+        self.offers = Some(offers);
+    }
+
     pub fn set_offers(&mut self, offers: Value) {
+        self.providers = items(&offers["providers"]).to_vec();
         self.set_choices(&offers["choices"]);
         self.show_defaults(&offers["rental"]);
         self.selected = offers["selected"]["id"]
@@ -224,6 +246,9 @@ pub fn draw_form(ui: &mut egui::Ui, panel: &mut Panel) -> bool {
             &mut panel.values[i],
         );
         ui.weak(*hint);
+    }
+    for line in provider_notes(&panel.providers) {
+        ui.colored_label(line.colour, line.text);
     }
     if choices.is_none() {
         ui.weak("Press Check costs to see what the providers offer for this job.");
@@ -409,4 +434,41 @@ pub fn draw_quote(ui: &mut egui::Ui, panel: &mut Panel, upload_accepted: bool) -
         Action::None
     })
     .inner
+}
+
+/// One line of the form about a provider whose offers are not plain.
+pub struct ProviderNote {
+    pub text: String,
+    pub colour: egui::Color32,
+}
+
+/// The providers that are searching, being renewed or that failed, each with its own
+/// line: the others stay listed in the dropdowns (REQ-140).
+pub fn provider_notes(providers: &[Value]) -> Vec<ProviderNote> {
+    providers
+        .iter()
+        .filter_map(|p| {
+            let name = text(p, "name");
+            let (text, colour) = match text_of(p, "state") {
+                "failed" => (
+                    format!("{name}: {}", text_of(p, "message")),
+                    egui::Color32::LIGHT_RED,
+                ),
+                "searching" => (
+                    format!("{name}: searching for offers..."),
+                    egui::Color32::GRAY,
+                ),
+                _ if flag(p, "updating") => (
+                    format!("{name}: updating the offers, the last list is shown"),
+                    egui::Color32::GRAY,
+                ),
+                _ => return None,
+            };
+            Some(ProviderNote { text, colour })
+        })
+        .collect()
+}
+
+fn text_of<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
 }

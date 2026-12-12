@@ -26,6 +26,11 @@ Back to the [architecture overview](architecture.md).
 
 Speed is measured on the owner's laptop only. Tests check the ratio arithmetic and the threshold logic, not the real speed (acceptance by the owner, see business decision D16).
 
+### 0.6.0 targets (planned, [estimate] unless measured)
+
+- Cleaning at most 0.1 times the take length on the laptop; peak memory at most 64 MB whatever the length; free disk at least the raw size plus 5 GB before cleaning.
+- Train a voice model click returns in under 50 ms with a slow fake provider; at least 5 s between searches of one provider; repaint only when a slot changes.
+
 ## Portability
 
 - Tested platform: Ubuntu 24.04 on the owner's laptop (x86-64). The window needs OpenGL 3 or OpenGL ES 3 (`glow` backend); a machine without it is told so at start-up [TECHNICAL message].

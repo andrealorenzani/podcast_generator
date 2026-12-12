@@ -54,6 +54,9 @@ struct CloudState {
     offers: Option<Vec<Offer>>,
     filters: Vec<OfferFilter>,
     charges: Vec<Charge>,
+    search_delay: std::time::Duration,
+    failing: Vec<crate::providers::ProviderKind>,
+    searches: usize,
 }
 
 #[derive(Default)]
@@ -86,6 +89,18 @@ impl FakeCloud {
     }
     pub fn set_offers(&self, offers: Vec<Offer>) {
         locked(&self.state).offers = Some(offers);
+    }
+    /// Every search of offers takes this long.
+    pub fn set_search_delay(&self, delay: std::time::Duration) {
+        locked(&self.state).search_delay = delay;
+    }
+    /// The searches of this provider fail.
+    pub fn fail_search_of(&self, kind: crate::providers::ProviderKind) {
+        locked(&self.state).failing.push(kind);
+    }
+    /// How many searches of offers were made.
+    pub fn searches(&self) -> usize {
+        locked(&self.state).searches
     }
     pub fn last_filter(&self) -> OfferFilter {
         locked(&self.state).filters.last().unwrap().clone()
@@ -137,7 +152,10 @@ impl CloudApi for Arc<FakeCloud> {
 
 impl CloudApi for FakeCloud {
     fn search_offers(&self, filter: &OfferFilter) -> Result<Vec<Offer>> {
+        let delay = locked(&self.state).search_delay;
+        std::thread::sleep(delay);
         let mut state = locked(&self.state);
+        state.searches += 1;
         state.filters.push(filter.clone());
         let offers = state
             .offers
@@ -659,5 +677,38 @@ impl Drop for FakeVastServer {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
+    }
+}
+
+/// The fake cloud as one provider: the searches of a provider set to fail fail.
+pub struct Kinded {
+    pub cloud: Arc<FakeCloud>,
+    pub kind: crate::providers::ProviderKind,
+}
+
+impl CloudApi for Kinded {
+    fn search_offers(&self, filter: &OfferFilter) -> Result<Vec<Offer>> {
+        if locked(&self.cloud.state).failing.contains(&self.kind) {
+            return Err(Error::Cloud(format!(
+                "{} is not answering",
+                self.kind.name()
+            )));
+        }
+        self.cloud.search_offers(filter)
+    }
+    fn create_instance(&self, offer: u64, spec: &CreateSpec) -> Result<u64> {
+        self.cloud.create_instance(offer, spec)
+    }
+    fn list_instances(&self) -> Result<Vec<Instance>> {
+        self.cloud.list_instances()
+    }
+    fn destroy_instance(&self, id: u64) -> Result<()> {
+        self.cloud.destroy_instance(id)
+    }
+    fn charges(&self, since: u64) -> Result<Vec<Charge>> {
+        self.cloud.charges(since)
+    }
+    fn credit(&self) -> Result<f64> {
+        self.cloud.credit()
     }
 }

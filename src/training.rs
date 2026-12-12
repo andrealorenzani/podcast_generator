@@ -23,6 +23,7 @@ pub use choices::{
 pub use readiness::{Need, Readiness, readiness};
 
 use crate::audio::check::{MAX_CLIP_SECONDS, MIN_CLIP_SECONDS, analyse, take_warnings};
+use crate::audio::clean::Verdict;
 use crate::audio::{MODEL_SAMPLE_RATE, read_wav, resample, write_wav};
 use crate::cost::Quote;
 use crate::engine::{EngineFactory, VoiceSpec};
@@ -105,7 +106,8 @@ pub fn select_clips(
     let mut out = Selection::default();
     for &language in languages {
         for take in recording::latest_takes(data, set.id, language)? {
-            let path = recording::take_path(data, set.id, language, &take);
+            // The cleaned copy is the one that is uploaded, so it is the one that is judged.
+            let path = recording::training_path(data, set.id, language, &take);
             let mut reject = |why: &str| {
                 out.problems
                     .push(format!("Sentence {}: {why}", take.sentence))
@@ -126,6 +128,15 @@ pub fn select_clips(
                 .map(|w| w.message)
                 .collect();
             if blocking.is_empty() {
+                // Kept, but the owner is told (REQ-137).
+                let why = take.clean.as_ref().and_then(|c| match c.report {
+                    Verdict::Clipped | Verdict::TooQuiet => c.report.reason(),
+                    _ => None,
+                });
+                if let Some(why) = why {
+                    out.problems
+                        .push(format!("Sentence {}: {why}", take.sentence));
+                }
                 out.clips.push(Clip {
                     path,
                     text: take.text,

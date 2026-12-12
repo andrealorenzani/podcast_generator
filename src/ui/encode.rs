@@ -66,10 +66,29 @@ impl Studio {
         let Ok(input) = serde_json::from_value(input) else {
             return;
         };
+        let renewed = self.app.renew_render_offers(id, &input);
+        self.attempt(renewed);
         self.spawn(move |app| {
             let offers = serde_json::to_value(app.render_offers(id, &input)?)?;
             Ok(Box::new(move |s: &mut Studio| {
                 s.encode.panel.set_offers(offers)
+            }))
+        });
+    }
+
+    /// Reads the shown list again after the board changed; nothing is renewed.
+    pub fn reread_render_offers(&mut self) {
+        let Some(id) = self.edit.id else { return };
+        let Ok(input) = self.encode.panel.input(false) else {
+            return;
+        };
+        let Ok(input) = serde_json::from_value(input) else {
+            return;
+        };
+        self.spawn(move |app| {
+            let offers = serde_json::to_value(app.render_offers(id, &input)?)?;
+            Ok(Box::new(move |s: &mut Studio| {
+                s.encode.panel.refresh_offers(offers)
             }))
         });
     }

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use cloud::{FakeCloud, FakeShells, FakeVastServer, RemoteBehaviour, offer};
+pub use cloud::{FakeCloud, FakeShells, FakeVastServer, Kinded, RemoteBehaviour, offer};
 
 use crate::app::{CloudProvider, Parts};
 use crate::audio::Audio;
@@ -480,11 +480,14 @@ struct SharedCloud(Arc<FakeCloud>);
 impl CloudProvider for SharedCloud {
     fn connect(
         &self,
-        _kind: crate::providers::ProviderKind,
+        kind: crate::providers::ProviderKind,
         key: Secret,
     ) -> Result<Box<dyn CloudApi>> {
         self.0.remember_key(key.expose());
-        Ok(Box::new(self.0.clone()))
+        Ok(Box::new(Kinded {
+            cloud: self.0.clone(),
+            kind,
+        }))
     }
 }
 

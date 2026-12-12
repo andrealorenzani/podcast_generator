@@ -23,6 +23,7 @@ pub struct State {
     pub hours: String,
     pub spend: String,
     pub model_size: String,
+    pub clean_takes: bool,
     pub pron_it: String,
     pub pron_en: String,
     pub disk: String,
@@ -55,6 +56,7 @@ impl Studio {
         self.settings.hours = num(&s["limits"], "max_hours").to_string();
         self.settings.spend = num(&s["limits"], "spending_limit").to_string();
         self.settings.model_size = text(&s, "model_size").to_string();
+        self.settings.clean_takes = flag(&s, "clean_takes");
         self.settings.pron_it = pronunciation_text(&s["pronunciations"]["it"]);
         self.settings.pron_en = pronunciation_text(&s["pronunciations"]["en"]);
         let disk = self.app.disk();
@@ -95,6 +97,7 @@ impl Studio {
                     "spending_limit": number("The spending limit", &s.spend)?,
                 },
                 "model_size": s.model_size,
+                "clean_takes": s.clean_takes,
                 "pronunciations": {
                     "it": pronunciation_list("Italian", &s.pron_it)?,
                     "en": pronunciation_list("English", &s.pron_en)?,
@@ -229,6 +232,13 @@ impl Studio {
                         "Qwen3-TTS 0.6B (faster)",
                     );
                 });
+            ui.separator();
+            ui.heading("Recordings");
+            ui.checkbox(
+                &mut s.clean_takes,
+                "Clean and level every take (a copy; the take as recorded is kept)",
+            );
+            ui.weak("Used for training. Takes saved before this version are not changed.");
             ui.separator();
             ui.heading("Pronunciation list");
             ui.weak("One per line: word = how to say it");

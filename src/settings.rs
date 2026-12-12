@@ -72,7 +72,7 @@ impl PronunciationLists {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub limits: Limits,
@@ -90,6 +90,25 @@ pub struct Config {
     pub training_speed: Option<TrainingSpeed>,
     /// What the owner rented last: the starting point of the next form.
     pub last_rental: Option<LastRental>,
+    /// Every take gets a cleaned and levelled copy (REQ-136). On unless the owner turns
+    /// it off.
+    pub clean_takes: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            limits: Limits::default(),
+            model_size: ModelSize::default(),
+            actors: Actors::default(),
+            pronunciations: PronunciationLists::default(),
+            upload_notice_accepted: false,
+            training_hours_per_epoch: None,
+            training_speed: None,
+            last_rental: None,
+            clean_takes: true,
+        }
+    }
 }
 
 /// The speed measured by a finished training, on one GPU model.
@@ -129,6 +148,8 @@ pub struct SettingsChange {
     pub limits: Option<Limits>,
     pub model_size: Option<ModelSize>,
     pub pronunciations: Option<PronunciationLists>,
+    #[serde(default)]
+    pub clean_takes: Option<bool>,
 }
 
 /// The configuration in memory, saved at every change.
@@ -178,6 +199,9 @@ impl ConfigStore {
             if let Some(lists) = change.pronunciations {
                 config.pronunciations = lists;
             }
+            if let Some(clean) = change.clean_takes {
+                config.clean_takes = clean;
+            }
             Ok(())
         })
     }
@@ -199,6 +223,14 @@ mod tests {
             assert_eq!(size.base_model(), id);
         }
         assert!(serde_json::from_str::<ModelSize>("\"xtts-v2\"").is_err());
+    }
+
+    // covers: REQ-136
+    #[test]
+    fn cleaning_is_on_by_default_also_in_an_old_config() {
+        assert!(Config::default().clean_takes);
+        let old: Config = serde_json::from_str(r#"{"model_size":"0.6B"}"#).unwrap();
+        assert!(old.clean_takes);
     }
 
     // covers: REQ-003, REQ-011, REQ-071
@@ -224,10 +256,12 @@ mod tests {
                 limits: Some(limits),
                 model_size: Some(ModelSize::Small),
                 pronunciations: Some(lists),
+                clean_takes: Some(false),
             })
             .unwrap();
         let reloaded = ConfigStore::open(path).unwrap().get();
         assert_eq!(reloaded.limits.max_hours, 3.0);
+        assert!(!reloaded.clean_takes);
         assert_eq!(reloaded.model_size, ModelSize::Small);
         assert_eq!(reloaded.pronunciations.for_language(Language::It).len(), 1);
         assert!(
@@ -244,6 +278,7 @@ mod tests {
             }),
             model_size: None,
             pronunciations: None,
+            clean_takes: None,
         };
         assert!(store.apply(bad_limits).is_err());
         let bad_list = SettingsChange {
@@ -256,6 +291,7 @@ mod tests {
                     say: "x".into(),
                 }],
             }),
+            clean_takes: None,
         };
         assert!(store.apply(bad_list).is_err());
         assert_eq!(store.get().limits.max_hours, 3.0);

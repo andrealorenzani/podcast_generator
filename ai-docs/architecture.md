@@ -1,18 +1,69 @@
 # Architecture notes (AI-only, owner: architect)
 
 ## Index of human docs
+- docs/architecture-cleaning.md § Take cleaning: design (0.6.0, planned) — L1-4 (4 lines)
+- docs/architecture-cleaning.md § What the cleaning does — L5-13 (9 lines)
+- docs/architecture-cleaning.md § Files — L14-21 (8 lines)
+- docs/architecture-cleaning.md § Reports — L22-33 (12 lines)
+- docs/architecture-cleaning.md § How it runs — L34-40 (7 lines)
+- docs/architecture-cleaning.md § Consequences — L41-45 (5 lines)
+- docs/architecture-cloud-storage.md § Results on the rented machine: download window (0.3.0) — L1-4 (4 lines)
+- docs/architecture-cloud-storage.md § Decision — L5-10 (6 lines)
+- docs/architecture-cloud-storage.md § Download window — L11-19 (9 lines)
+- docs/architecture-cloud-storage.md § Why this shape — L20-25 (6 lines)
+- docs/architecture-cloud-storage.md § Consequences for the rest of the design — L26-32 (7 lines)
+- docs/architecture-components.md § Components, data flow and interfaces — L1-4 (4 lines)
+- docs/architecture-components.md § Components — L5-47 (43 lines)
+- docs/architecture-components.md § Data flow — L48-84 (37 lines)
+- docs/architecture-components.md § Interfaces — L85-94 (10 lines)
+- docs/architecture-components.md § Storage layout — L95-113 (19 lines)
+- docs/architecture-components.md § Job model — L114-121 (8 lines)
+- docs/architecture-components.md § Start-up — L122-127 (6 lines)
+- docs/architecture-dependencies.md § Dependencies — L1-4 (4 lines)
+- docs/architecture-dependencies.md § Rust crates — L5-65 (61 lines)
+- docs/architecture-dependencies.md § Python packages (laptop environment, locked with hashes) — L66-74 (9 lines)
+- docs/architecture-dependencies.md § Python packages (rented GPU, installed in the pinned image or by hash) — L75-84 (10 lines)
+- docs/architecture-dependencies.md § Models and assets — L85-93 (9 lines)
+- docs/architecture-dependencies.md § Build tools and external programs — L94-101 (8 lines)
+- docs/architecture-dependencies.md § Rejected engines and models — L102-107 (6 lines)
 - docs/architecture.md § Architecture — L1-6 (6 lines)
 - docs/architecture.md § Overview — L7-17 (11 lines)
-- docs/architecture.md § Sub-documents — L18-30 (13 lines; 0.5.0 recording sub-doc L23)
-- docs/architecture.md § Main technical decisions — L31-74 (44 lines; 0.4.0 rows: launchers, GPU providers, GPU.ai deadline, Packet.ai, RunPod, rented access; 0.5.0 rows at the end of the table, before L75)
-- docs/architecture.md § Open points — L75-88 (14 lines; 0.5.0 questions L77; 0.4.0 owner answers after it)
-- docs/architecture-components.md § Components, data flow and interfaces — L1-4 (4 lines)
-- docs/architecture-components.md § Components — L5-45 (41 lines; providers/gpuai, providers/packetai rows; recording, text, cost, audio rows edited for 0.5.0)
-- docs/architecture-components.md § Data flow — L46-82 (37 lines; script document step 2 at L79 has the 0.5.0 note)
-- docs/architecture-components.md § Interfaces — L83-92 (10 lines)
-- docs/architecture-components.md § Storage layout — L93-111 (19 lines; training-data rows)
-- docs/architecture-components.md § Job model — L112-119 (8 lines)
-- docs/architecture-components.md § Start-up — L120-125 (6 lines)
+- docs/architecture.md § Sub-documents — L18-32 (15 lines)
+- docs/architecture.md § Main technical decisions — L33-80 (48 lines)
+- docs/architecture.md § Open points — L81-95 (15 lines)
+- docs/architecture-offers.md § Offers in the background: design (0.6.0, planned) — L1-4 (4 lines)
+- docs/architecture-offers.md § When a search runs — L5-11 (7 lines)
+- docs/architecture-offers.md § How it is built — L12-19 (8 lines)
+- docs/architecture-offers.md § Limits and errors — L20-26 (7 lines)
+- docs/architecture-offers.md § Consequences — L27-31 (5 lines)
+- docs/architecture-providers.md § GPU providers: design (0.4.0) — L1-4 (4 lines)
+- docs/architecture-providers.md § Design — L5-14 (10 lines)
+- docs/architecture-providers.md § Status in 0.4.0 — L15-25 (11 lines)
+- docs/architecture-providers.md § Access to the rented machine — L26-32 (7 lines)
+- docs/architecture-providers.md § Why the deadline matters — L33-36 (4 lines)
+- docs/architecture-providers.md § Consequences — L37-41 (5 lines)
+- docs/architecture-quality.md § Non-functional requirements and test strategy — L1-4 (4 lines)
+- docs/architecture-quality.md § Targets — L5-28 (24 lines)
+- docs/architecture-quality.md § 0.6.0 targets (planned, [estimate] unless measured) — L29-33 (5 lines)
+- docs/architecture-quality.md § Portability — L34-41 (8 lines)
+- docs/architecture-quality.md § Maintainability — L42-48 (7 lines)
+- docs/architecture-quality.md § Test strategy — L49-67 (19 lines)
+- docs/architecture-quality.md § Coverage — L68-73 (6 lines)
+- docs/architecture-quality.md § MSRV — L74-77 (4 lines)
+- docs/architecture-recording.md § Recording, training data and forms (0.5.0 design) — L1-4 (4 lines)
+- docs/architecture-recording.md § Training data folder — L5-14 (10 lines)
+- docs/architecture-recording.md § Recording step — L15-23 (9 lines)
+- docs/architecture-recording.md § Training and rental forms — L24-31 (8 lines)
+- docs/architecture-recording.md § Text — L32-36 (5 lines)
+- docs/architecture-recording.md § Requirements in this design — L37-39 (3 lines)
+- docs/architecture-security.md § Security model — L1-4 (4 lines)
+- docs/architecture-security.md § Assets and trust — L5-17 (13 lines)
+- docs/architecture-security.md § Attack surface (0.4.0) — L18-24 (7 lines)
+- docs/architecture-security.md § Threats and controls — L25-53 (29 lines)
+- docs/architecture-security.md § Secrets — L54-61 (8 lines)
+- docs/architecture-security.md § Cost safety (technical side of REQ-010..014, REQ-106, REQ-110..112) — L62-70 (9 lines)
+- docs/architecture-security.md § Privacy — L71-77 (7 lines)
+- docs/architecture-security.md § Supply chain and licences — L78-87 (10 lines)
 - docs/architecture-ui.md § User interface: native window (0.4.0) — L1-4 (4 lines)
 - docs/architecture-ui.md § Choice — L5-11 (7 lines)
 - docs/architecture-ui.md § Structure — L12-18 (7 lines)
@@ -20,52 +71,14 @@
 - docs/architecture-ui.md § Dialogue editor — L25-30 (6 lines)
 - docs/architecture-ui.md § Script as a markdown document (0.4.0) — L31-38 (8 lines)
 - docs/architecture-ui.md § Recording, forms and text (0.5.0, planned) — L39-45 (7 lines)
-- docs/architecture-ui.md § Start-up and platform — L46-50 (5 lines; launcher per OS L48)
-- docs/architecture-recording.md § Recording, training data and forms (0.5.0 design) — L1-4 (4 lines)
-- docs/architecture-recording.md § Training data folder — L5-14 (10 lines; ADR-068)
-- docs/architecture-recording.md § Recording step — L15-23 (9 lines; ADR-069, ADR-070)
-- docs/architecture-recording.md § Training and rental forms — L24-31 (8 lines; ADR-071, ADR-072)
-- docs/architecture-recording.md § Text — L32-36 (5 lines; ADR-073)
-- docs/architecture-recording.md § Requirements in this design — L37-39 (3 lines)
-- docs/architecture-providers.md § GPU providers: design (0.4.0) — L1-4 (4 lines)
-- docs/architecture-providers.md § Design — L5-14 (10 lines)
-- docs/architecture-providers.md § Status in 0.4.0 — L15-25 (11 lines; table with the deadline and confirmation per provider)
-- docs/architecture-providers.md § Access to the rented machine — L26-32 (7 lines)
-- docs/architecture-providers.md § Why the deadline matters — L33-36 (4 lines)
-- docs/architecture-providers.md § Consequences — L37-41 (5 lines)
-- docs/architecture-security.md § Security model — L1-4 (4 lines)
-- docs/architecture-security.md § Assets and trust — L5-17 (13 lines)
-- docs/architecture-security.md § Attack surface (0.4.0) — L18-23 (6 lines)
-- docs/architecture-security.md § Threats and controls — L24-52 (29 lines)
-- docs/architecture-security.md § Secrets — L53-60 (8 lines; provider accounts bullet L59)
-- docs/architecture-security.md § Cost safety (technical side of REQ-010..014, REQ-106, REQ-110..112) — L61-69 (9 lines)
-- docs/architecture-security.md § Privacy — L70-76 (7 lines)
-- docs/architecture-security.md § Supply chain and licences — L77-86 (10 lines)
-- docs/architecture-quality.md § Non-functional requirements and test strategy — L1-4 (4 lines)
-- docs/architecture-quality.md § Targets — L5-28 (24 lines)
-- docs/architecture-quality.md § Portability — L29-36 (8 lines)
-- docs/architecture-quality.md § Maintainability — L37-43 (7 lines)
-- docs/architecture-quality.md § Test strategy — L44-62 (19 lines)
-- docs/architecture-quality.md § Coverage — L63-68 (6 lines)
-- docs/architecture-quality.md § MSRV — L69-72 (4 lines)
-- docs/architecture-dependencies.md § Dependencies — L1-4 (4 lines)
-- docs/architecture-dependencies.md § Rust crates — L5-64 (60 lines)
-- docs/architecture-dependencies.md § Python packages (laptop environment, locked with hashes) — L65-73 (9 lines)
-- docs/architecture-dependencies.md § Python packages (rented GPU, installed in the pinned image or by hash) — L74-83 (10 lines)
-- docs/architecture-dependencies.md § Models and assets — L84-92 (9 lines)
-- docs/architecture-dependencies.md § Build tools and external programs — L93-100 (8 lines)
-- docs/architecture-dependencies.md § Rejected engines and models — L101-106 (6 lines)
-- docs/architecture-cloud-storage.md § Results on the rented machine: download window (0.3.0) — L1-4 (4 lines)
-- docs/architecture-cloud-storage.md § Decision — L5-10 (6 lines)
-- docs/architecture-cloud-storage.md § Download window — L11-19 (9 lines)
-- docs/architecture-cloud-storage.md § Why this shape — L20-25 (6 lines)
-- docs/architecture-cloud-storage.md § Consequences for the rest of the design — L26-32 (7 lines)
+- docs/architecture-ui.md § Start-up and platform — L46-50 (5 lines)
 
-Refresh with `scripts/doc-index.sh <file>` after any change of a managed file (line counts move). The index above was regenerated on 2026-12-11 after the 0.4.0 REFINE (owner's answers Q1-Q4); re-run it after any further edit.
+Refresh with `scripts/doc-index.sh <file>` after any change of a managed file (line counts move). The index above was regenerated on 2026-12-11 after the 0.6.0 PLAN (two new sub-documents); re-run it after any further edit.
 
 ## AI sub-documents (same owner)
 - ai-docs/architecture-plan-0.4.0.md — technical plan 0.4.0 (PLAN and REFINE 2026-12-11): decisions T52-T68, ordered steps 1-21 with test names, NFR, risks R-S20..R-S34, owner answers, future work.
 - ai-docs/architecture-plan-0.5.0.md — technical plan 0.5.0 (PLAN 2026-12-11): built-today facts, decisions T69-T80, ADR-068..074 summary, NFR, risks R-S35..S41, 16 ordered steps with test names, owner questions Q1-Q3 with options.
+- ai-docs/architecture-plan-0.6.0.md — technical plan 0.6.0 (PLAN 2026-12-11): built-today facts, decisions T81..T91, ADR-075..079 summary, NFR, risks R-S42..R-S49, 11 ordered steps with test names, future work. Human docs: docs/architecture-cleaning.md, docs/architecture-offers.md.
 - ai-docs/architecture-providers.md — GPU provider facts with sources and dates (2026-12-11), 0.4.0 decision table per provider, and the obligations passed to the product manager (REQ-105, REQ-111, REQ-112 wording per provider). Git-ignored; source of docs/provider-comparison.md (Documenter).
 - ai-docs/architecture-vast-api.md — Vast.ai endpoints, offer fields, estimate formulas, client design, labels and catch-up (L1-end).
 - ai-docs/architecture-vast-storage.md — Vast.ai storage facts 2026-12-11 and the closed decision Q-S (no storage).
@@ -80,10 +93,11 @@ Refresh with `scripts/doc-index.sh <file>` after any change of a managed file (l
 - REQ-085 recording (takes streamed); REQ-086..087 recording (emotion packs, no limit); REQ-088 training (readiness); REQ-089 ssh, training (upload checksums); REQ-090 training, cost (questions, quote); REQ-091 providers (offers); REQ-092 rental, jobs, training (catch-up); REQ-093 secrets, launch; REQ-094 cost, providers (billed).
 - 0.3.0 (built): REQ-096 text, audio; REQ-097 audio; REQ-098 text, ui (status count); REQ-099 imports, audio, ui (file dialog); REQ-100 imports, audio, engine; REQ-101 imports; REQ-102..106 rental (download window), training, cloud_render, cost, system (30-min warning); REQ-077 system (Linux sleep inhibit, D-Bus).
 - 0.4.0 (planned): REQ-001, REQ-107 ui and app (window, no web page; launchers: Linux entry, macOS bundle and Windows shortcut from CI); REQ-108 providers (four providers, key per provider); REQ-109 providers, ui (offers of all keyed providers); REQ-110 cost, providers (price, estimate, billed, limits for each provider); REQ-111 rental, providers (destroy rules per provider: ADR-063..065); REQ-112 providers, ui (per-provider warning and confirmation; ADR-055); REQ-113 rental, jobs (catch-up per provider); REQ-114 secrets, providers, tests (no provider key on machine, log, archive); REQ-115 testkit (fake servers only); REQ-116 docs/provider-comparison.md (git-ignored); REQ-117..119 recording::script_doc, ui (markdown document).
-- Numbering gaps are unused (business rule). Next free ID: REQ-120 [check after the product manager's rewrite].
+- 0.6.0 (planned): REQ-135..137 audio::clean, recording (take record), settings (switch), training (clip choice), jobs (Clean kind); REQ-138..140 app::offers, providers (search), ui (dropdowns, Train and Send clicks).
+- Numbering gaps are unused (business rule). Next free ID: REQ-141 (after the 0.6.0 PLAN).
 
 ## Component map
-ui → app (only). app → jobs, text, actors, recording, voices, settings, cost, rental, imports, providers, secrets. generation → engine (python_env), audio (timeline), text, jobs; imports → audio, engine (transcribe), voices, jobs; training → rental, providers, ssh, cost, voices, audio, jobs, recording (readiness); rental → providers, ssh, cost, jobs; cloud_render → rental, ssh, cost, generation pieces; providers → trait GpuProvider with capability rows; providers/vast (built), providers/runpod, providers/gpuai, providers/packetai (0.4.0); secrets → launch (placement guard); system → Linux: dbus sleep inhibit and launcher entry; macOS/Windows: caffeinate and PowerShell helper; notify-rust, sysinfo, open. CI only: macOS bundle and Windows shortcut (`.github/workflows/build.yml`). Full table: docs/architecture-components.md. No web, no axum, no storage component (ADR-047). 0.5.0 additions: recording::folder (training-data, ADR-068), recording::progress, audio::check histogram, text render/reformat, cost::forecast, app choice model (ADR-069..074); no new dependency edge (app still the only caller of the modules listed).
+ui → app (only). app → jobs, text, actors, recording, voices, settings, cost, rental, imports, providers, secrets. generation → engine (python_env), audio (timeline), text, jobs; imports → audio, engine (transcribe), voices, jobs; training → rental, providers, ssh, cost, voices, audio, jobs, recording (readiness); rental → providers, ssh, cost, jobs; cloud_render → rental, ssh, cost, generation pieces; providers → trait GpuProvider with capability rows; providers/vast (built), providers/runpod, providers/gpuai, providers/packetai (0.4.0); secrets → launch (placement guard); system → Linux: dbus sleep inhibit and launcher entry; macOS/Windows: caffeinate and PowerShell helper; notify-rust, sysinfo, open. CI only: macOS bundle and Windows shortcut (`.github/workflows/build.yml`). Full table: docs/architecture-components.md. No web, no axum, no storage component (ADR-047). 0.5.0 additions: recording::folder (training-data, ADR-068), recording::progress, audio::check histogram, text render/reformat, cost::forecast, app choice model (ADR-069..074); no new dependency edge (app still the only caller of the modules listed). 0.6.0 additions: `audio::clean` (called by `jobs` kind Clean, submitted by `app` only; pure DSP plus streaming driver; reads `recording` WAV files; writes `.clean.wav`), `app::offers` (owns the per-provider slots; calls `providers` search only on its threads; UI reads slots), `training::select_clips` reads the clean copy when present. Edges added: jobs→audio::clean, app→offers, offers→providers, training→audio (read of copy path only). No new crate edge.
 
 ## NFR targets (full list: docs/architecture-quality.md)
 - Speed: ≤5 h processing per audio hour (REQ-007), measured on laptop; planning risk 3-10x [estimate].
@@ -95,10 +109,11 @@ ui → app (only). app → jobs, text, actors, recording, voices, settings, cost
 - Loudness -16 LUFS; clip 3-15 s; peaks -12..-6 dBFS guidance.
 - 0.3.0 [estimate]: overlap assembly 1 h of episode <30 s; MP3 decode 1 h <60 s; import cap 512 MiB per file; transcript match <1 min CPU per 10 min; 100% downloaded results SHA-256 checked before destroy; worst-case job cost = price x (run-time limit + download window), window 1-24 h, preset 3 h; 0.4.0 GPU.ai: deadline = whole hours of (run-time limit + window).
 - 0.5.0 [estimate]: recording screen repaint at take change only, bar <1 ms for 1,000 sentences; histogram of a 60 s take <10 ms; training-data scan <100 ms for 100 voices; Save text of 1,000 turns <100 ms; upload estimate 2.5 MB/s (20 Mbit/s); forecast range 0.7x..1.5x.
+- 0.6.0 [estimate]: cleaning <= 0.1 x take length on the laptop; peak memory <= 64 MB; free disk >= raw size + 5 GB before cleaning; Train click returns < 50 ms with a slow fake; >= 5 s between searches of one provider (docs/architecture-quality.md, 0.6.0 targets).
 - Coverage ≥85% line, 100% feature (rule 7b).
 
 ## Crate shortlist (latest at 2026-12-11; exact in Cargo.lock)
-0.5.0 changes: none. cpal 0.18.2 (`DeviceTrait::description()`, `DeviceDirection`, `DeviceType`) for the microphone rule; egui-file-dialog 0.17.0 save mode for Save text and Download script; no crate for forecast, progress, histogram or migration (std only).
+0.6.0 changes: `realfft` 3.5.1 (MIT, MSRV 1.61) becomes a direct dependency (already in Cargo.lock through `rubato`; no new crate; ADR-075). Nothing else. 0.5.0 changes: none. cpal 0.18.2 (`DeviceTrait::description()`, `DeviceDirection`, `DeviceType`) for the microphone rule; egui-file-dialog 0.17.0 save mode for Save text and Download script; no crate for forecast, progress, histogram or migration (std only).
 0.4.0 changes: eframe 0.38.0 (MIT/Apache-2.0; default-features off; glow, x11, wayland, clipboard, links; MSRV 1.95; no accesskit, no wgpu); egui 0.38.0 (via eframe, MIT/Apache); egui-file-dialog 0.17.0 (MIT, egui 0.38); pulldown-cmark 0.13.6 (MIT, default-features off); egui_kittest 0.38.0 dev (MIT/Apache, default-features off, check zbus); removed: axum 0.8.9 (and its multipart feature), tokio as direct dependency (stays via reqwest 0.13.5 and hyper); `open` 5.4.5 and `notify-rust` 4.19.0 kept (notify-rust uses zbus 6.6.0, not the advisory version). No crate added for the providers (REST via reqwest, SSH via system `ssh`/`scp`, JSON via serde_json); no crate for the macOS bundle or Windows shortcut (CI scripts). Rejected 0.4.0: iced 0.14.0, slint 1.19.1, gpui 0.3.0, webview toolkits, egui_commonmark (not needed), rfd, accesskit (zbus 5 via accesskit_unix 0.24.2), wgpu (build size).
 Kept from 0.3.0: serde 1.0.230 / serde_json 1.0.157 (MIT/Apache); quick-xml 0.42.0 (MIT); reqwest 0.13.5 rustls (MIT/Apache); keyring-core 1.1.0 and store crates (MIT/Apache, ADR-048; MSRV 1.88; Linux `dbus-secret-service-keyring-store`); secrecy 0.10.3 (MIT/Apache); cpal 0.18.2 (Apache-2.0, MSRV 1.85); rtrb 0.4.1 (MIT/Apache); hound 3.5.1 (Apache-2.0); rubato 5.1.1 (MIT); ebur128 0.1.11 (MIT); mp3lame-encoder 0.3.0 (LGPL-3.0, MSRV 1.85); symphonia 0.6.1 (MPL-2.0, MSRV 1.85, feature `mp3` only); dbus 0.9.12 (Apache-2.0/MIT, Linux only; needs libdbus-1-dev); rust-embed 8.14.0 (MIT); sysinfo 0.40.5 (MIT); notify-rust 4.19.0 (MIT/Apache, MSRV 1.89); open 5.4.5 (MIT); dirs 7.0.0 (MIT/Apache); uuid 1.29.3 (MIT/Apache); sha2 0.11.3 (MIT/Apache, MSRV 1.88); tar 0.4.46 (MIT/Apache); flate2 1 (MIT/Apache); tracing 0.1.44 / tracing-subscriber 0.3.23 (MIT); thiserror 2.0.21 (MIT/Apache); tempfile 3.27.0 dev (MIT/Apache). Removed in 0.3.0: keepawake, keyring 4.2 (ADR-046, ADR-048).
 Dev tools (not in Cargo.toml): cargo-deny (MIT/Apache, gate, ADR-040); cargo-llvm-cov (coverage script).
@@ -184,6 +199,13 @@ Drift to fix at step 19: Cargo.toml has `keyring-core = "1.0.0"` while ADR-048 a
 - ADR-073 (0.5.0, T77, T78, D70, D71) Text and script document: `text::render` and `text::reformat` pure (refuses on error diagnostics, REQ-043); Save text = save dialog + atomic write, buffer kept; script document: written at creation, downloaded from Record externally with a save dialog, 0.4.0 open button removed; read-back per Q3 (plan default A). Alt: auto-save into episode folder (rejected: REQ-133 chosen place); keep open button (rejected: D71). Reason: REQ-117, 118, 133, 134.
 - ADR-074 (0.5.0, T79) Render form shares the rental Choice model (provider, GPU, memory, disk, max price, max run time, waiting time, Check costs); training-only options (passes, languages, trial, speech model, batch, learning rate) not shown for render. Alt: identical form with unused fields (rejected: misleading). Reason: REQ-132, REQ-095 (voice keeps model size). PM to confirm reading.
 
+## ADRs 0.6.0 (PLAN 2026-12-11; detail and tests in ai-docs/architecture-plan-0.6.0.md)
+- ADR-075 (0.6.0, T81, D78, R28) Take cleaning with filters only, no model. Choice: own RBJ high-pass (80 Hz) and spectral gate on `realfft` 3.5.1 (MIT, already locked via `rubato`, made a direct dependency; no new crate). Alt: `biquad` 0.6.0 (own code is ~30 lines), `nnnoiseless` (RNN model, refused by D78), `fundsp`, `dasp` (too large). Reason: owner's no-model rule; no new dependency.
+- ADR-076 (0.6.0, T82, T83, T84, T85) `audio::clean::clean_file`: three streaming passes (measure; gate+trim to 24-bit `<take>.clean.part`; gain to `<take>.clean.wav` via temp and rename); constants: HP 80 Hz, gate on the 2000 quietest frames with floor -12 dB, trim -45 dBFS keep 150 ms, target -2 dBFS, max gain +30 dB; `TakeRecord.clean` (serde default, CLEAN_VERSION 1); count_wavs skips copies; silent = no copy; clipped and too-quiet = copy and report; no-pause = gate skipped. Alt: in-memory whole take (2 h = 1.4 GB, rejected); report-only (rejected by REQ-135). Reason: bounded memory, reproducible, raw kept (REQ-136).
+- ADR-077 (0.6.0, T87, REQ-138, REQ-139) Offer board in `app` (`src/app/offers.rs`): one slot per keyed provider (idle, searching, ready, failed), `updating`, generation, `pending`, not persisted; one thread per provider at a time; stale results dropped by generation; repaint on slot change (ADR-060). Alt: `jobs` runner (persisted, for data that goes stale; rejected), tokio/async (ADR-049 removed tokio as direct dependency; rejected), cache by age (D80 says no cache age). Reason: no UI wait, no pile-up, testable with a fake clock.
+- ADR-078 (0.6.0, T89, R29) Offer limits: at least 5 s between starts of one provider [estimate]; HTTP 429 honoured with `Retry-After` up to 30 s, then "rate limited by <provider>, try again in N s"; reads keep 3 attempts, no retry of create calls. Reason: unknown provider limits (R29); no live test (D81).
+- ADR-079 (0.6.0, T90, REQ-010) The quote uses the shown offer; renewal never changes an issued quote; searches call `search_offers` only. Alt: quote waits for a fresh search (rejected: Send would wait; REQ-138 says popups never wait). Reason: ADR-018 binds price at quote time.
+
 ## Open items
 - Owner answers 2026-12-11 closed Q1-Q4 (ADR-063, ADR-064, ADR-065, ADR-066). Owner to be told in the command's report: (a) GPU.ai writes one public key to the owner's account per rental (ADR-063); (b) Packet.ai uses the owner's standing account key, not a one-off key (ADR-064, REQ-105 wording).
 - [verify live, owner-approved, not in tests] Vast.ai billing endpoint and units (offer memory, disk); SSH port fields; on-instance timer and the download-window destroy (ADR-012, ADR-047); scoped keys; prepaid rules; image digest. 0.4.0: RunPod container-exit terminate and `PUBLIC_KEY` path (ADR-065); GPU.ai countdown start, billing before `running`, account key registration and removal, SSH host and port fields, currency of `cost_cents` (ADR-063); Packet.ai `connection` schema, `name` in the list, standing key, no timer (ADR-064).
@@ -201,6 +223,7 @@ Drift to fix at step 19: Cargo.toml has `keyring-core = "1.0.0"` while ADR-048 a
 - 0.1.0 built and committed (plan: ai-docs/architecture-plan-0.1.0.md).
 - 0.2.0 built and committed (plan: ai-docs/architecture-plan-0.2.0.md); ADR-028..040.
 - 0.3.0 built and committed (plan and REFINE: ai-docs/architecture-plan-0.3.0.md); ADR-041..048; ADR-045 superseded by ADR-047.
+- 0.6.0 PLAN (2026-12-11, target version 0.6.0): plan ai-docs/architecture-plan-0.6.0.md; ADR-075..079; T81-T91; REQ-135..140 mapped below; docs/architecture-cleaning.md and docs/architecture-offers.md; realfft made direct (no new crate); no open question.
 - 0.5.0 PLAN (2026-12-11, target version 0.5.0): plan ai-docs/architecture-plan-0.5.0.md; ADR-068..074; T69-T80; docs/architecture-recording.md (new human sub-doc); docs/architecture.md, -components.md, -ui.md updated. Three SEVERE questions settled by the owner as the plan defaults (REFINE, Q1-Q3 = A). No new crate; cpal 0.18.2 description API and egui-file-dialog save mode checked in the registry source.
 - 0.4.0 PLAN (2026-12-11, target version 0.4.0): plan ai-docs/architecture-plan-0.4.0.md; ADR-049..062; ADR-002, 003, 019, 042 superseded.
 - 0.4.0 REFINE (2026-12-11, owner's answers): ADR-057 superseded by ADR-063 (GPU.ai rental, Q1 B), ADR-064 (Packet.ai rental, Q2 B), ADR-065 (RunPod offered and flagged, Q3 A), ADR-066 (launchers, Q4 C); ADR-067 (reserve rule); plan updated (T52-T68, steps 1-21, R-S31..S34). Not built. No open owner question.

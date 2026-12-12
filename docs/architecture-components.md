@@ -27,6 +27,8 @@ Back to the [architecture overview](architecture.md). Requirement IDs (REQ-NNN) 
 | `providers/runpod` (0.4.0) | RunPod REST client: catalog offers, pod create with terminate-on-exit, billing, destroy, confirm gone | REQ-109..111, REQ-114 |
 | `providers/gpuai` (0.4.0) | GPU.ai REST client: pricing offers, instance create with one deadline and the cap, account key for the rental (removed after), usage, destroy, confirm gone | REQ-010, REQ-011, REQ-013, REQ-109..111, REQ-114 |
 | `providers/packetai` (0.4.0) | Packet.ai REST client: launch options, instance create, connection, destroy, confirm gone; no deadline and no cost reading | REQ-109, REQ-111..114 |
+| `audio::clean` (0.6.0, planned) | Take cleaning with filters only: high-pass, spectral gate (`realfft`), silence trim, gain to -2 dBFS; three streaming passes; report per take | REQ-135..137 ([cleaning](architecture-cleaning.md)) |
+| `app::offers` (0.6.0, planned) | Background offer search per keyed provider: slots, generation, one search at a time, spacing and 429 handling; read-only | REQ-138..140 ([offers](architecture-offers.md)) |
 | `ssh` | Runs `ssh`/`scp` with argument lists (no shell), per-job known-hosts file, one-off key files, resumable download by byte offset | REQ-027, REQ-028, REQ-081, REQ-089, REQ-105 |
 | `training` | Training job: readiness check, questions and quote, offer, upload with checksums, remote run, resumable download, checksums, destroy, trial run | REQ-026..033, REQ-037, REQ-088..090, REQ-092 |
 | `rental` | Life of a rented machine shared by training and cloud render, for every provider: create, run, download window, destroy, confirm; leftover list, idle flag, catch-up at start-up | REQ-012..014, REQ-092, REQ-102..106, REQ-111..113 |

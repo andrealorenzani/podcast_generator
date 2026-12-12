@@ -10,6 +10,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::App;
+use super::offers::{ProviderLine, Run};
 use crate::actors::Voice;
 use crate::choices::{self, Choices};
 use crate::cloud_render::{self, CloudRender, MIXED_WARNING};
@@ -26,7 +27,7 @@ use crate::rental::Rental;
 use crate::secrets::Secret;
 use crate::settings::{LastRental, ModelSize, TrainingSpeed};
 use crate::training::{self, Detail, Done, Plan, TrainingInput, TrainingRun};
-use crate::vast::{BASE_URL, CloudApi, Offer, VastClient};
+use crate::vast::{BASE_URL, CloudApi, Offer, OfferFilter, VastClient};
 
 /// Gives a connection to a cloud provider for a key.
 pub trait CloudProvider: Send + Sync {
@@ -133,6 +134,8 @@ pub struct Offers {
     pub speed_measured: bool,
     /// The dropdowns of the form: from the offers, or the app's own lists.
     pub choices: Choices,
+    /// Every provider with a key: its state, and the error of a failed search.
+    pub providers: Vec<ProviderLine>,
 }
 
 /// What Check costs shows: time and cost on the offer the form starts from. Nothing is
@@ -143,6 +146,25 @@ pub struct CostCheck {
     pub offer: Offer,
     pub notes: Vec<String>,
     pub choices: Choices,
+    pub providers: Vec<ProviderLine>,
+}
+
+/// How long a search that is running is waited for before asking again.
+const SEARCH_WAIT: Duration = Duration::from_secs(40);
+
+/// A list older than this is searched again (it is renewed at every Send to a provider).
+const MAX_LIST_AGE: Duration = Duration::from_secs(600);
+
+/// Asks a provider for its offers; they carry the provider that gave them.
+fn ask(api: &dyn CloudApi, kind: ProviderKind, filter: &OfferFilter) -> Result<Vec<Offer>> {
+    Ok(api
+        .search_offers(filter)?
+        .into_iter()
+        .map(|o| Offer {
+            provider: kind,
+            ..o
+        })
+        .collect())
 }
 
 /// An offer of a provider.
@@ -230,8 +252,10 @@ impl App {
     }
 
     /// The offers of every provider with a key (or of the provider picked), cheapest
-    /// first. A provider that does not answer is named in the notes; if none answers
-    /// the error is returned.
+    /// first. A list that the board already holds for these choices is used as it is;
+    /// else the provider is asked here (never on the window's thread: the callers run on
+    /// a worker). A provider that does not answer is named in the notes, the others stay;
+    /// if none answers the error is returned.
     fn search(&self, rental: &RentalOptions) -> Result<(Vec<Offer>, Vec<String>)> {
         let mut providers = self.keyed_providers();
         if let Some(only) = rental.provider {
@@ -242,20 +266,15 @@ impl App {
                 "enter the API key of a GPU provider in Settings first",
             ));
         }
+        let filter = rental.filter();
         let (mut offers, mut notes) = (Vec::new(), Vec::new());
         let mut last = None;
         let mut answered = 0;
         for kind in providers {
-            match self
-                .cloud_api_for(kind)
-                .and_then(|api| api.search_offers(&rental.filter()))
-            {
+            match self.provider_offers(kind, &filter) {
                 Ok(found) => {
                     answered += 1;
-                    offers.extend(found.into_iter().map(|o| Offer {
-                        provider: kind,
-                        ..o
-                    }));
+                    offers.extend(found);
                 }
                 Err(error) => {
                     notes.push(format!("{}: {error}", kind.name()));
@@ -270,6 +289,102 @@ impl App {
         }
         offers.sort_by(|a, b| a.price_per_hour.total_cmp(&b.price_per_hour));
         Ok((offers, notes))
+    }
+
+    /// The offers of one provider for these choices, from the board or from the provider.
+    fn provider_offers(&self, kind: ProviderKind, filter: &OfferFilter) -> Result<Vec<Offer>> {
+        let oldest = self.system.now().saturating_sub(MAX_LIST_AGE.as_secs());
+        // The last list is used even while a newer one is on its way.
+        if let Some(found) = self.offers.cached(kind, filter, oldest) {
+            return Ok(found);
+        }
+        // With no list, a search that is running for this provider is waited for, not repeated.
+        let started = std::time::Instant::now();
+        while self.offers.is_running(kind) && started.elapsed() < SEARCH_WAIT {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(found) = self.offers.cached(kind, filter, oldest) {
+            return Ok(found);
+        }
+        let found = ask(&*self.cloud_api_for(kind)?, kind, filter);
+        let stored = found
+            .as_ref()
+            .map(Clone::clone)
+            .map_err(ToString::to_string);
+        self.offers.store(kind, filter, stored, self.system.now());
+        found
+    }
+
+    /// Starts, in the background, a search of the offers of every provider that has a
+    /// key. It returns at once: the answers arrive on the board (REQ-138, REQ-139).
+    pub fn start_offer_search(self: &Arc<Self>, filter: OfferFilter) {
+        for kind in self.keyed_providers() {
+            if let Some(run) = self
+                .offers
+                .request(kind, filter.clone(), std::time::Instant::now())
+            {
+                self.spawn_search(kind, run);
+            }
+        }
+    }
+
+    fn spawn_search(self: &Arc<Self>, kind: ProviderKind, first: Run) {
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let mut run = first;
+            loop {
+                std::thread::sleep(run.wait);
+                let result = app
+                    .cloud_api_for(kind)
+                    .and_then(|api| ask(&*api, kind, &run.filter))
+                    .map_err(|e| e.to_string());
+                match app.offers.finish(
+                    kind,
+                    &run,
+                    result,
+                    std::time::Instant::now(),
+                    app.system.now(),
+                ) {
+                    Some(next) => run = next,
+                    None => break,
+                }
+            }
+        });
+    }
+
+    /// Train a voice model was clicked: the offers are searched with what the form
+    /// starts from (REQ-138).
+    pub fn start_training_search(self: &Arc<Self>) {
+        let config = self.config.get();
+        if let Ok((_, _, rental)) =
+            TrainingInput::default().resolve(config.model_size, &config.limits)
+        {
+            self.start_offer_search(rental.filter());
+        }
+    }
+
+    /// Send to a provider was clicked in the training popup: the offers are renewed
+    /// with the choices of the form (REQ-139).
+    pub fn renew_training_offers(self: &Arc<Self>, input: &TrainingInput) -> Result<()> {
+        let config = self.config.get();
+        let (_, _, rental) = input.resolve(config.model_size, &config.limits)?;
+        self.start_offer_search(rental.filter());
+        Ok(())
+    }
+
+    /// The same for the encoding popup.
+    pub fn renew_render_offers(self: &Arc<Self>, episode: Uuid, input: &RentalInput) -> Result<()> {
+        let (request, _) = self.render_request(episode, input)?;
+        self.start_offer_search(request.rental.filter());
+        Ok(())
+    }
+
+    /// The providers with a coded integration and a key, as the form shows them.
+    pub fn provider_lines(&self) -> Vec<ProviderLine> {
+        self.keyed_providers()
+            .into_iter()
+            .map(|kind| self.offers.line(kind))
+            .collect()
     }
 
     fn offer_list(&self, request: Request) -> Result<Offers> {
@@ -311,6 +426,7 @@ impl App {
             plan: None,
             presets: Vec::new(),
             speed_measured: false,
+            providers: self.provider_lines(),
         })
     }
 
@@ -525,6 +641,7 @@ impl App {
             offer,
             notes,
             choices: offers.choices,
+            providers: offers.providers,
         })
     }
 
@@ -552,6 +669,7 @@ impl App {
             offer,
             notes: offers.notes.clone(),
             choices: offers.choices,
+            providers: offers.providers,
         })
     }
 

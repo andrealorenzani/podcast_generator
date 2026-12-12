@@ -63,9 +63,10 @@ impl ApiClient {
     ) -> Result<Option<Value>> {
         let attempts = if retry { ATTEMPTS } else { 1 };
         let mut last = cloud(format!("{} did not answer", self.name));
+        let mut asked = Duration::ZERO;
         for attempt in 0..attempts {
             if attempt > 0 {
-                std::thread::sleep(self.backoff * attempt);
+                std::thread::sleep((self.backoff * attempt).max(asked));
             }
             let mut request = self
                 .http
@@ -102,6 +103,14 @@ impl ApiClient {
                     )));
                 }
                 404 => return Ok(None),
+                429 => {
+                    let seconds = retry_after(&response);
+                    if seconds > MAX_RETRY_AFTER {
+                        return Err(rate_limited(self.name, seconds));
+                    }
+                    asked = Duration::from_secs(seconds);
+                    last = rate_limited(self.name, seconds);
+                }
                 _ => {
                     let detail: String = response
                         .text()
@@ -113,7 +122,7 @@ impl ApiClient {
                         self.key
                             .redact(&format!("{} answered {status}: {detail}", self.name)),
                     );
-                    if status != 429 && status < 500 {
+                    if status < 500 {
                         break;
                     }
                 }
@@ -187,6 +196,26 @@ pub fn rfc3339(seconds: u64) -> String {
         rest % 3600 / 60,
         rest % 60
     )
+}
+
+/// The longest wait a provider may ask for before the call is given up.
+pub const MAX_RETRY_AFTER: u64 = 30;
+
+/// The seconds a 429 answer asks to wait (`Retry-After`), 0 when it says nothing.
+pub fn retry_after(response: &reqwest::blocking::Response) -> u64 {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+pub fn rate_limited(name: &str, seconds: u64) -> crate::error::Error {
+    crate::error::Error::RateLimited {
+        name: name.to_string(),
+        seconds,
+    }
 }
 
 #[cfg(test)]

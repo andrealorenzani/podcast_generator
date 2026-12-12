@@ -981,3 +981,110 @@ fn advanced_options_have_hover_text() {
     let input = r.studio.training.input(false).unwrap();
     assert_eq!(input.batch_size, Some(4));
 }
+
+// covers: REQ-136
+#[test]
+fn settings_switch_shows_default_on() {
+    let mut r = rig();
+    r.studio.open_settings();
+    assert!(r.studio.settings.clean_takes);
+    frame(&mut r.studio);
+    r.studio.settings.clean_takes = false;
+    r.studio.save_settings();
+    assert!(!r.studio.app.settings_view().clean_takes);
+}
+
+// covers: REQ-137
+#[test]
+fn recording_step_shows_quiet_take_reason() {
+    use crate::ui::record::clean_reason;
+    let quiet = json!({"clean": {"report": "TooQuiet"}});
+    assert!(clean_reason(&quiet).unwrap().contains("too quiet"));
+    assert!(
+        clean_reason(&json!({"clean": {"report": "Clipped"}}))
+            .unwrap()
+            .contains("clipped")
+    );
+    assert!(
+        clean_reason(&json!({"clean": {"report": "Silent"}}))
+            .unwrap()
+            .contains("silent")
+    );
+    assert!(clean_reason(&json!({"clean": {"report": "Ok"}})).is_none());
+    assert!(clean_reason(&json!({"clean": null})).is_none());
+}
+
+// covers: REQ-139
+#[test]
+fn dropdown_shows_updating_marker() {
+    use crate::ui::rent::{Panel, provider_notes};
+    let providers = vec![
+        json!({"code": "vast", "name": "Vast.ai", "state": "ready", "updating": true, "message": ""}),
+        json!({"code": "gpuai", "name": "GPU.ai", "state": "ready", "updating": false, "message": ""}),
+    ];
+    let notes = provider_notes(&providers);
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].text.starts_with("Vast.ai: updating"));
+    // A renewal keeps the owner's pick while it is still offered, and the quote.
+    let mut panel = Panel::default();
+    let offers = |ids: &[u64]| {
+        json!({
+            "offers": ids.iter().map(|id| json!({"provider": "vast", "id": id})).collect::<Vec<_>>(),
+            "selected": {"provider": "vast", "id": ids[0]},
+            "providers": providers,
+            "choices": {},
+        })
+    };
+    panel.set_offers(offers(&[1, 2]));
+    panel.selected = Some(("vast".into(), 2));
+    panel.quote = Some(json!({"id": "q"}));
+    panel.refresh_offers(offers(&[1, 2, 3]));
+    assert_eq!(panel.selected, Some(("vast".into(), 2)));
+    assert!(panel.quote.is_some());
+    panel.refresh_offers(offers(&[1, 3]));
+    assert_eq!(panel.selected, Some(("vast".into(), 1)));
+}
+
+// covers: REQ-140
+#[test]
+fn failed_provider_line_others_listed() {
+    use crate::ui::rent::provider_notes;
+    let providers = vec![
+        json!({"name": "Vast.ai", "state": "ready", "updating": false, "message": ""}),
+        json!({"name": "GPU.ai", "state": "failed", "updating": false, "message": "rate limited by GPU.ai, try again in 40 s"}),
+        json!({"name": "RunPod", "state": "searching", "updating": false, "message": ""}),
+    ];
+    let notes = provider_notes(&providers);
+    assert_eq!(notes.len(), 2);
+    assert_eq!(
+        notes[0].text,
+        "GPU.ai: rate limited by GPU.ai, try again in 40 s"
+    );
+    assert!(notes[1].text.contains("searching"));
+}
+
+// covers: REQ-138
+#[test]
+fn train_click_starts_search_in_the_background_and_the_form_follows() {
+    let mut r = rig();
+    r.studio
+        .app
+        .set_provider_key(ProviderKind::Vast, "good-key")
+        .unwrap();
+    r.studio.app.start_training_search();
+    let start = std::time::Instant::now();
+    while r
+        .studio
+        .app
+        .provider_lines()
+        .iter()
+        .any(|l| l.state != "ready")
+    {
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // The window notices the change of the board, and a frame draws.
+    r.studio.follow_offers();
+    frame(&mut r.studio);
+    assert_eq!(r.studio.offers_seen, r.studio.app.offers.version());
+}

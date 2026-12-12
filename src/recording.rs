@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::audio::check::{Warning, analyse, dbfs, take_warnings};
+use crate::audio::clean::{CLEAN_VERSION, CleanReport, Verdict, clean_file};
 use crate::audio::{Audio, MASTER_RATE, read_wav, write_wav};
 use crate::error::{Error, Result, failed, refused};
 use crate::store::{DataDir, create_private_dir, read_json, read_json_or_default, write_json};
@@ -70,6 +71,43 @@ pub struct Take {
     /// Emotional style of the sentence; takes of version 0.1 were all neutral.
     #[serde(default = "neutral")]
     pub style: String,
+    /// The cleaned copy, once it was made; takes saved before 0.6.0 have none.
+    #[serde(default)]
+    pub clean: Option<CleanRecord>,
+}
+
+/// What the cleaning of a take left, beside the take (`<take>.clean.wav`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CleanRecord {
+    /// The copy; none when the take is silent.
+    pub file: Option<String>,
+    pub version: u32,
+    pub report: Verdict,
+    pub peak_before_dbfs: f64,
+    pub peak_after_dbfs: f64,
+    pub gain_db: f64,
+    pub trimmed_start_ms: u32,
+    pub trimmed_end_ms: u32,
+}
+
+impl CleanRecord {
+    fn new(file: Option<String>, report: CleanReport) -> Self {
+        CleanRecord {
+            file,
+            version: CLEAN_VERSION,
+            report: report.verdict,
+            peak_before_dbfs: report.peak_before_dbfs,
+            peak_after_dbfs: report.peak_after_dbfs,
+            gain_db: report.gain_db,
+            trimmed_start_ms: report.trimmed_start_ms,
+            trimmed_end_ms: report.trimmed_end_ms,
+        }
+    }
+}
+
+/// The name of the cleaned copy of a take file: `a-t1.wav` becomes `a-t1.clean.wav`.
+pub fn clean_name(file: &str) -> String {
+    format!("{}.clean.wav", file.strip_suffix(".wav").unwrap_or(file))
 }
 
 fn neutral() -> String {
@@ -189,6 +227,9 @@ fn next_file(folder: &Path, all: &[Take], sentence: &str) -> String {
     }
 }
 
+/// The recorder, an import and the cleaning may change the takes list at the same time.
+static LIST: Mutex<()> = Mutex::new(());
+
 /// Checks the audio of a take and adds it to the list, whatever its quality.
 fn register(
     data: &DataDir,
@@ -205,9 +246,8 @@ fn register(
         style: sentence.style.to_string(),
         seconds: audio.seconds(),
         warnings: take_warnings(&analyse(audio)),
+        clean: None,
     };
-    // The recorder and an import may add takes at the same time.
-    static LIST: Mutex<()> = Mutex::new(());
     let _list = LIST.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = takes(data, id, language)?;
     all.push(take.clone());
@@ -261,6 +301,45 @@ pub fn finish_take(data: &DataDir, subject: &Subject, path: &Path) -> Result<Tak
         .to_string();
     let audio = read_wav(path)?;
     register(data, subject.set, subject.language, sentence, file, &audio)
+}
+
+/// Where the audio of a take is used from: its cleaned copy when there is one.
+pub fn training_path(data: &DataDir, id: Uuid, language: Language, take: &Take) -> PathBuf {
+    let folder = language_dir(data, id, language);
+    if let Some(copy) = take.clean.as_ref().and_then(|c| c.file.as_ref()) {
+        let path = folder.join(copy);
+        if path.exists() {
+            return path;
+        }
+    }
+    folder.join(&take.file)
+}
+
+/// Cleans one take (the raw file is only read) and writes what was found in the list
+/// of takes. `free_bytes` is the free space of the disk, when known.
+pub fn clean_take(
+    data: &DataDir,
+    id: Uuid,
+    language: Language,
+    file: &str,
+    free_bytes: Option<u64>,
+) -> Result<CleanRecord> {
+    let take = takes(data, id, language)?
+        .into_iter()
+        .find(|t| t.file == file)
+        .ok_or_else(|| Error::NotFound("no such take".into()))?;
+    let raw = take_path(data, id, language, &take);
+    let name = clean_name(&take.file);
+    let report = clean_file(&raw, &raw.with_file_name(&name), free_bytes)?;
+    let copy = (report.verdict != Verdict::Silent).then_some(name);
+    let record = CleanRecord::new(copy, report);
+    let _list = LIST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = takes(data, id, language)?;
+    for t in all.iter_mut().filter(|t| t.file == file) {
+        t.clean = Some(record.clone());
+    }
+    write_json(&language_dir(data, id, language).join("takes.json"), &all)?;
+    Ok(record)
 }
 
 /// Rescues the takes that were being recorded when the app or the computer stopped.

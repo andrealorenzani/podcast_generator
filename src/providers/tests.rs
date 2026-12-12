@@ -763,3 +763,43 @@ fn a_provider_key_is_refused_and_redacted_in_errors() {
     assert!(GpuAiClient::new("http://example.com", key(), Duration::ZERO).is_err());
     let _ = Monitor::is_cancelled(&TestMonitor::default());
 }
+
+// covers: REQ-138
+#[test]
+fn rate_limit_honours_retry_after_capped() {
+    // Asked to wait more than the cap: given up at once, with the seconds asked.
+    let server = FakeServer::start(|_| servers::throttled(120));
+    let client = GpuAiClient::new(&server.url, key(), Duration::ZERO).unwrap();
+    let error = client.search_offers(&filter()).unwrap_err();
+    assert!(
+        matches!(&error, Error::RateLimited { seconds: 120, .. }),
+        "{error}"
+    );
+    assert!(error.to_string().contains("try again in 120 s"), "{error}");
+    assert_eq!(server.requests().len(), 1);
+    // Asked to wait a little: the call is tried again, and fails after the attempts.
+    let server = FakeServer::start(|_| servers::throttled(0));
+    let client = GpuAiClient::new(&server.url, key(), Duration::ZERO).unwrap();
+    assert!(matches!(
+        client.search_offers(&filter()).unwrap_err(),
+        Error::RateLimited { seconds: 0, .. }
+    ));
+    assert_eq!(server.requests().len(), 3);
+}
+
+// covers: REQ-093
+#[test]
+fn offer_error_never_contains_key() {
+    let server = FakeServer::start(|r| {
+        // A careless server that repeats the key it was given.
+        let key = r.header("authorization").unwrap_or_default().to_string();
+        servers::Reply {
+            status: 400,
+            body: serde_json::json!({ "error": key }),
+            retry_after: None,
+        }
+    });
+    let client = GpuAiClient::new(&server.url, key(), Duration::ZERO).unwrap();
+    let error = client.search_offers(&filter()).unwrap_err().to_string();
+    assert!(!error.contains("good-key"), "{error}");
+}

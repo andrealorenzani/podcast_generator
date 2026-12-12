@@ -84,6 +84,8 @@ pub struct Studio {
     pub(crate) overview: Value,
     pub(crate) jobs: Vec<Value>,
     jobs_at: Option<Instant>,
+    /// The version of the offer board the lists on the screen were read at.
+    offers_seen: u64,
     active_jobs: String,
     pub(crate) edit: editor::Edit,
     pub(crate) actor_form: Option<home::ActorForm>,
@@ -112,6 +114,7 @@ impl Studio {
             overview: Value::Null,
             jobs: Vec::new(),
             jobs_at: None,
+            offers_seen: 0,
             active_jobs: String::new(),
             edit: editor::Edit::default(),
             actor_form: None,
@@ -225,6 +228,7 @@ impl Studio {
             }
         }
         self.poll_jobs();
+        self.follow_offers();
         self.edit.tick(&self.app);
         if let Some((_, at)) = &self.notice
             && at.elapsed().as_secs() >= NOTICE_SECONDS
@@ -245,6 +249,22 @@ impl Studio {
             for path in paths {
                 self.picked(path);
             }
+        }
+    }
+
+    /// When the offer board changes (a search started or ended), the lists on the screen
+    /// are read again from it: no network, and no repaint without a change (ADR-060).
+    pub(crate) fn follow_offers(&mut self) {
+        let version = self.app.offers.version();
+        if version == self.offers_seen {
+            return;
+        }
+        self.offers_seen = version;
+        if self.voices.open && self.training.panel.offers.is_some() {
+            self.reread_training_offers();
+        }
+        if self.encode.open && self.encode.panel.offers.is_some() {
+            self.reread_render_offers();
         }
     }
 

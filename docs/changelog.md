@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0 — 2026-12-11 23:45 +0000
+
+### Added
+- Every training take (recorded or imported) is cleaned with filters only, with no machine-learning model: rumble removed, steady hiss and hum reduced, silence trimmed at both ends, and the level set so that the peak falls between -3 and -1 dBFS. The cleaned copy is used for training; the take as recorded is kept beside it (REQ-135, REQ-136).
+- A Settings switch turns the take cleaning on or off (default: on) (REQ-136).
+- Silent takes are rejected; clipped or too-quiet takes are marked in the recording step with their reason and are still used (REQ-137).
+- The offers of the providers with a key are searched in the background when Train a voice model is clicked, and the lists refresh on every Send to a provider (REQ-138, REQ-139).
+
+### Changed
+- The provider choice lists only the four providers with a coded integration (Vast.ai, GPU.ai, Packet.ai, RunPod) whose key is set; the training step becomes "Send to a provider" (REQ-140).
+- Each provider shows its own error when its offer search fails; the offers of the other providers stay listed (REQ-140).
+- A provider that answers "too many requests" is waited for up to 30 s, then its search fails with its own error (REQ-139).
+- An offer list is reused without a new search only for the same filter and when it is under 10 minutes old (REQ-139).
+- Architecture (ADR-075 to ADR-079): take cleaning with filters only in `audio::clean` (streaming, bounded memory), the offer board in `app/offers.rs` with per-provider limits, the quote on the shown offer, and `realfft` 3.5.1 as a direct dependency (no new crate).
+
 ## 0.5.0 — 2026-12-11 22:27 +0000
 
 ### Added

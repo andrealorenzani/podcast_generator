@@ -24,6 +24,7 @@ Back to the [architecture overview](architecture.md). Versions are the latest pu
 | `rtrb` | 0.4.1 | MIT / Apache-2.0 | Lock-free ring buffer between capture and writer | No allocation in the audio callback |
 | `hound` | 3.5.1 | Apache-2.0 | WAV read and write | Simple, lossless 24-bit PCM |
 | `rubato` | 5.1.1 | MIT | Resampling to the model rate | Pure Rust |
+| `realfft` (0.6.0, direct) | 3.5.1 | MIT | FFT for the spectral gate of take cleaning (REQ-135) | Already in the tree through `rubato`; no new crate, MSRV 1.61 (ADR-075) |
 | `ebur128` | 0.1.11 | MIT | LUFS measurement and loudness gain | EBU R128 |
 | `mp3lame-encoder` | 0.3.0 | LGPL-3.0 | MP3 export (LAME) | Compatible with GPL-3.0; builds LAME from source with a C compiler |
 | `symphonia` 0.6.1 (default features off, feature `mp3` only) | 0.6.1 | MPL-2.0 | MP3 decoding of imported recordings (0.3.0, ADR-043) | Pure Rust; MPL-2.0 allowed and compatible with GPL-3.0; WAV imports use `hound` |

@@ -145,6 +145,7 @@ mod tests {
                 }]
             },
             style: sentence.style.to_string(),
+            clean: None,
         }
     }
 

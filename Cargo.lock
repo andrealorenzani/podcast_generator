@@ -2922,7 +2922,7 @@ dependencies = [
 
 [[package]]
 name = "podcast_generator"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "apple-native-keyring-store",
  "axum",
@@ -2941,6 +2941,7 @@ dependencies = [
  "notify-rust",
  "open",
  "quick-xml 0.42.0",
+ "realfft",
  "reqwest",
  "rtrb",
  "rubato",

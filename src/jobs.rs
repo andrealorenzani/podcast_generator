@@ -27,6 +27,8 @@ pub enum Kind {
     Training,
     /// Recordings made outside the app, turned into takes.
     Import,
+    /// The cleaned and levelled copies of saved takes.
+    Clean,
     Install,
     SpeedCheck,
     Preview,

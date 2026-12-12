@@ -14,12 +14,12 @@ work; anything that waits for the network or a big file runs on a worker thread
 | `launch` | command-line options, one running copy per data folder, wiring, the window launcher |
 | `ui` | the window: `editor` (text with a colour per actor, Save text, format change), `home` (actors), `voices` (tabs, voice list, saved voices), `record` (the recording step: bar, style row, sentence panel, Record externally), `training` (one line of options, hover texts, Check costs), `rent` (dropdowns filled from offers, Check costs result, offers, price, risk), `encode`, `jobs` (rented machines, costs), `settings`, `task` (work off the window thread) |
 | `providers` | the GPU providers: the capability table, a shared HTTP client, and the adapters `gpuai`, `runpod`, `packetai` |
-| `app` | use cases: `episodes` (encoding, Save text, reformat), `voices` (recording step, rename, takes without a voice, script download), `cloud` (offers, Check costs, quotes, rented jobs), `instances` (rented machines, catch-up, costs) |
+| `app` | use cases: `episodes` (encoding, Save text, reformat), `voices` (recording step, rename, takes without a voice, script download), `cloud` (offers, Check costs, quotes, rented jobs), `offers` (the offer board: one slot per provider, background searches), `instances` (rented machines, catch-up, costs) |
 | `choices` | the dropdowns of a rental form: provider fields from the offers, the app's own lists, the best default (the last rental if it still fits, else the cheapest) |
 | `text` | plain, YAML and XML readers (with the overlap and interrupt marks), `render` (turns back to text, reformat between formats), normalisation, splitting into sentences |
 | `actors`, `settings`, `episode` | saved configuration and episodes |
 | `recording` | sound card capture (`device`: only microphones are listed, raw ALSA routes hidden when a named card exists), scripts to read in eleven styles, takes written while recorded; `folder` (the `training-data/<voice name>/` folders: found by voice id, one-time move from `recordings/`, rename, delete), `progress` (completion bar, style colours, next sentence), `script_doc` (the markdown script document of a voice) |
-| `audio` | WAV, resampling, clip checks, loudness, MP3 export; `timeline` (where each turn is heard), `decode` (WAV and MP3 from outside), `cut` (cutting at pauses) |
+| `audio` | WAV, resampling, clip checks, loudness, MP3 export; `clean` (take cleaning with filters only: high-pass, spectral gate, trim, gain; three streaming passes); `timeline` (where each turn is heard), `decode` (WAV and MP3 from outside), `cut` (cutting at pauses) |
 | `imports` | recordings made outside the app: upload, clips, matching to the script, the list of what is still to record |
 | `engine` | the speech engine trait and the Python worker process |
 | `generation` | one clip per sentence, retries, resume, assembly |
@@ -29,7 +29,7 @@ work; anything that waits for the network or a big file runs on a worker thread
 | `vast`, `ssh` | the `CloudApi` trait every provider implements, with the Vast.ai REST client; `ssh` and `scp` calls |
 | `cost` | limits, the owner's choice of machine, `forecast` (Check costs: time in parts and as a range, cost), price quotes to confirm, spending record |
 | `voices`, `models` | saved voices, backup files; pinned model versions |
-| `jobs` | queues, progress, cancel, state on disk |
+| `jobs` | queues, progress, cancel, state on disk; kinds include `Clean` (cleaned copies of saved takes) |
 | `python_env` | installation of the speech software |
 | `store`, `secrets`, `system`, `error` | files, provider keys, operating system, errors |
 
@@ -106,6 +106,24 @@ work; anything that waits for the network or a big file runs on a worker thread
   the owner asks. It is not shown in the recording step: Record externally copies it to
   a place the owner chooses (save dialog).
 - **Two queues.** One job at a time on the laptop, one at a time in the cloud.
+- **Cleaned copies of takes (0.6.0).** `audio::clean::clean_file(raw, out, free_bytes)` reads the raw
+  take three times (survey, filter at unit gain into `<take>.clean.part`, gain into
+  `<take>.clean.tmp`, then rename to `<take>.clean.wav`), so memory does not grow with the
+  length. The raw take is never written. A take record has `clean: Option<CleanRecord>`
+  (file, version, verdict, peaks, gain, trimmed ms); takes saved before 0.6.0 have none.
+  `recording::training_path` gives the copy when it exists; `folder::count_wavs` skips
+  `*.clean.wav` and `*.clean.part`. `App::request_clean` queues a take and runs one
+  `Clean` job that drains the queue; `Config.clean_takes` (default on) turns it off.
+  All filter constants are one block at the top of `audio/clean.rs`.
+- **Offer board (0.6.0).** `app::offers::Board` keeps, per provider, `Idle/Searching/
+  Ready{offers, filter, at}/Failed{message}`, `updating`, a generation and a pending
+  request. `App::start_offer_search(filter)` returns at once and runs one thread per
+  keyed provider (one search per provider at a time, newest request wins, a stale answer
+  is dropped, two starts at least `poll/2` apart = 5 s). `App::search` uses a list from the
+  board when it was searched with the same choices and is younger than 10 minutes, else
+  it asks the provider (on a worker thread, never the window thread). A 429 is read in
+  `providers/http.rs` and `vast.rs`: `Retry-After` up to 30 s is waited, more fails as
+  `Error::RateLimited`. The window re-reads shown lists when `Board::version()` changes.
 
 ## No server
 

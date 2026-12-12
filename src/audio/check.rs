@@ -11,8 +11,8 @@ pub const MIN_CLIP_SECONDS: f64 = 3.0;
 pub const MAX_CLIP_SECONDS: f64 = 15.0;
 /// Peaks should stay in this range.
 const GOOD_PEAK_DBFS: (f64, f64) = (-12.0, -6.0);
-const SILENT_PEAK_DBFS: f64 = -40.0;
-const SILENCE_DBFS: f64 = -45.0;
+pub(crate) const SILENT_PEAK_DBFS: f64 = -40.0;
+pub(crate) const SILENCE_DBFS: f64 = -45.0;
 const NOISY_FLOOR_DBFS: f64 = -45.0;
 const TOO_NOISY_FLOOR_DBFS: f64 = -35.0;
 

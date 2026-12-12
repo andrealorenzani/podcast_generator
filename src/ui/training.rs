@@ -153,10 +153,28 @@ impl Studio {
         let Some(input) = self.attempt(self.training.input(false)) else {
             return;
         };
+        // Every click renews the offers in the background; the last list stays shown.
+        let renewed = self.app.renew_training_offers(&input);
+        self.attempt(renewed);
         self.spawn(move |app| {
             let offers = serde_json::to_value(app.training_offers(set, &input)?)?;
             Ok(Box::new(move |s: &mut Studio| {
                 s.training.panel.set_offers(offers)
+            }))
+        });
+    }
+
+    /// Reads the shown list again after the board changed: nothing is renewed, and the
+    /// owner's pick stays.
+    pub fn reread_training_offers(&mut self) {
+        let Some(set) = self.voices.voice else { return };
+        let Ok(input) = self.training.input(false) else {
+            return;
+        };
+        self.spawn(move |app| {
+            let offers = serde_json::to_value(app.training_offers(set, &input)?)?;
+            Ok(Box::new(move |s: &mut Studio| {
+                s.training.panel.refresh_offers(offers)
             }))
         });
     }

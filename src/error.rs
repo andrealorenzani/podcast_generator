@@ -18,6 +18,9 @@ pub enum Error {
     /// Vast.ai or the rented machine failed.
     #[error("{0}")]
     Cloud(String),
+    /// The provider asked to slow down (HTTP 429).
+    #[error("rate limited by {name}, try again in {seconds} s")]
+    RateLimited { name: String, seconds: u64 },
     /// A step of a job failed.
     #[error("{0}")]
     Failed(String),

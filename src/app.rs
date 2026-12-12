@@ -9,6 +9,7 @@
 mod cloud;
 mod episodes;
 mod instances;
+pub mod offers;
 mod voices;
 
 use std::collections::{BTreeMap, HashSet};
@@ -28,7 +29,7 @@ use crate::cost::{Ledger, QuoteBook};
 use crate::engine::EngineFactory;
 use crate::episode::{self, Episode};
 use crate::error::{Error, Result, refused};
-use crate::jobs::{Job, JobManager, Kind};
+use crate::jobs::{Job, JobHandle, JobManager, Kind, Monitor};
 use crate::providers::ProviderKind;
 use crate::python_env::{self, Downloader, UvRelease};
 use crate::recording::{Capture, Recorder};
@@ -38,6 +39,7 @@ use crate::settings::{Config, ConfigStore, SettingsChange};
 use crate::ssh::ShellProvider;
 use crate::store::{DataDir, write_atomic};
 use crate::system::System;
+use crate::text::Language;
 use crate::voices::VoiceMeta;
 
 /// A job is not started with less free space than this.
@@ -85,6 +87,10 @@ pub struct App {
     launcher_dir: Option<PathBuf>,
     /// What the move of the 0.4.0 takes folders could not do.
     folder_problems: Vec<String>,
+    /// Takes saved and waiting for their cleaned copy.
+    clean_queue: Mutex<Vec<(Uuid, Language, String)>>,
+    /// What each provider offered, and the searches that renew it.
+    pub offers: Arc<offers::Board>,
 }
 
 /// Everything the main window shows.
@@ -118,6 +124,7 @@ pub struct SettingsView {
     pub model_size: crate::settings::ModelSize,
     pub pronunciations: crate::settings::PronunciationLists,
     pub upload_notice_accepted: bool,
+    pub clean_takes: bool,
     /// The key itself is never sent to the page.
     pub key: KeyLocation,
     /// The keys of every provider: where each is kept, never the key itself.
@@ -176,6 +183,9 @@ impl App {
             timing: parts.timing,
             launcher_dir: parts.launcher_dir,
             folder_problems: moved.problems,
+            clean_queue: Mutex::default(),
+            // Two searches of a provider are at least half a poll interval apart (5 s).
+            offers: Arc::new(offers::Board::new(parts.timing.poll / 2)),
             data,
         }))
     }
@@ -215,6 +225,7 @@ impl App {
             model_size: config.model_size,
             pronunciations: config.pronunciations,
             upload_notice_accepted: config.upload_notice_accepted,
+            clean_takes: config.clean_takes,
             key: self.keys.location(),
             providers: ProviderKind::ALL
                 .into_iter()
@@ -261,6 +272,56 @@ impl App {
             )),
             _ => Ok(()),
         }
+    }
+
+    /// Asks for the cleaned copy of a saved take, in the background (REQ-136). Does
+    /// nothing when the owner turned the cleaning off. The take is read from its file,
+    /// never from the recorder, so recording is not delayed.
+    pub fn request_clean(self: &Arc<Self>, set: Uuid, language: Language, file: &str) {
+        if !self.config.get().clean_takes {
+            return;
+        }
+        self.clean_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((set, language, file.to_string()));
+        let app = self.clone();
+        // Refused while a cleaning job runs: that job takes the new take from the queue.
+        let _ = self.jobs.submit(
+            Kind::Clean,
+            None,
+            "Cleaning of the takes",
+            Box::new(move |job| app.clean_queued(job)),
+        );
+    }
+
+    fn clean_queued(&self, job: &JobHandle) -> Result<String> {
+        let (mut done, mut problems) = (0, 0);
+        loop {
+            let next = {
+                let mut queue = self.clean_queue.lock().unwrap_or_else(|e| e.into_inner());
+                (!queue.is_empty()).then(|| queue.remove(0))
+            };
+            let Some((set, language, file)) = next else {
+                break;
+            };
+            job.check_cancelled()?;
+            job.progress(0.5, &file);
+            let free = self.system.free_disk_bytes(self.data.root());
+            match crate::recording::clean_take(&self.data, set, language, &file, free) {
+                Ok(record) => {
+                    done += 1;
+                    if let Some(why) = record.report.reason() {
+                        job.log(&format!("{file}: {why}"));
+                    }
+                }
+                Err(error) => {
+                    problems += 1;
+                    job.log(&format!("{file}: {error}"));
+                }
+            }
+        }
+        Ok(format!("{done} takes cleaned, {problems} could not be"))
     }
 
     /// Installs the speech software in the background.
@@ -408,6 +469,8 @@ fn desktop_entry(program: &std::path::Path) -> Result<String> {
 
 #[cfg(test)]
 mod cost_tests;
+#[cfg(test)]
+mod offers_tests;
 #[cfg(test)]
 mod recording_tests;
 #[cfg(test)]

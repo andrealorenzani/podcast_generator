@@ -349,3 +349,68 @@ fn a_full_disk_stops_the_job_before_renting() {
     assert!(error.to_string().contains("15 GB"));
     assert_eq!(world.cloud.created(), 0);
 }
+
+// covers: REQ-135, REQ-088
+#[test]
+fn training_uses_clean_copy_when_present() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = DataDir::open(tmp.path()).unwrap();
+    let set = recording::create_set(&data, "Andrea", true, None, 1).unwrap();
+    let sentence = recording::scripts::sentences(Language::It)[0].id.clone();
+    let audio = crate::testkit::speech(5.0, 0.2, 48_000);
+    let take = recording::save_take(&data, set.id, Language::It, &sentence, &audio).unwrap();
+    let before = select_clips(&data, &set, &ITALIAN).unwrap();
+    assert!(before.clips[0].path.ends_with(&take.file));
+    let record = recording::clean_take(&data, set.id, Language::It, &take.file, None).unwrap();
+    assert_eq!(
+        record.file.as_deref(),
+        Some(recording::clean_name(&take.file).as_str())
+    );
+    let after = select_clips(&data, &set, &ITALIAN).unwrap();
+    assert!(
+        after.clips[0]
+            .path
+            .to_str()
+            .unwrap()
+            .ends_with(".clean.wav")
+    );
+    // The raw take stays, and it is not counted twice.
+    assert!(recording::take_path(&data, set.id, Language::It, &take).exists());
+    assert_eq!(
+        recording::takes(&data, set.id, Language::It).unwrap().len(),
+        1
+    );
+    assert_eq!(after.clips.len(), 1);
+}
+
+// covers: REQ-136
+#[test]
+fn old_take_without_clean_record_loads() {
+    let old = r#"[{"sentence":"it-0001","file":"it-0001-t1.wav","text":"Ciao","seconds":4.0,"warnings":[]}]"#;
+    let takes: Vec<recording::Take> = serde_json::from_str(old).unwrap();
+    assert!(takes[0].clean.is_none());
+    assert_eq!(takes[0].style, recording::scripts::NEUTRAL);
+}
+
+// covers: REQ-137
+#[test]
+fn a_clip_trimmed_under_three_seconds_is_a_problem_not_replaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = DataDir::open(tmp.path()).unwrap();
+    let set = recording::create_set(&data, "Andrea", true, None, 1).unwrap();
+    let sentence = recording::scripts::sentences(Language::It)[0].id.clone();
+    // 1.2 s of sound inside 3.2 s: the cleaned copy keeps about 1.5 s.
+    let mut audio = crate::testkit::tone(1.2, 0.2, 48_000);
+    audio.samples.splice(0..0, vec![0.0; 48_000]);
+    audio.samples.extend(vec![0.0; 48_000]);
+    let take = recording::save_take(&data, set.id, Language::It, &sentence, &audio).unwrap();
+    assert!(take.usable());
+    recording::clean_take(&data, set.id, Language::It, &take.file, None).unwrap();
+    let selection = select_clips(&data, &set, &ITALIAN).unwrap();
+    assert!(selection.clips.is_empty());
+    assert!(
+        selection.problems.iter().any(|p| p.contains("short")),
+        "{:?}",
+        selection.problems
+    );
+}

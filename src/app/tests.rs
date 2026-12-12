@@ -261,6 +261,74 @@ fn sentences_are_recorded_one_at_a_time_from_the_chosen_channel() {
     assert!(app.stop_recording().is_err());
 }
 
+fn record_one(app: &Arc<App>, fakes: &Fakes, set: Uuid, index: usize) -> crate::recording::Take {
+    let sentence = app.sentences(set, Language::It).unwrap().remove(index);
+    let subject = Subject {
+        set,
+        language: Language::It,
+        sentence: sentence.id,
+    };
+    app.start_recording("USB card", 1, subject).unwrap();
+    fakes.capture.wait_until_sent();
+    app.stop_recording().unwrap()
+}
+
+fn clean_jobs(app: &App) -> Vec<crate::jobs::Job> {
+    app.jobs
+        .list()
+        .into_iter()
+        .filter(|j| j.kind == crate::jobs::Kind::Clean)
+        .collect()
+}
+
+// covers: REQ-135, REQ-136
+#[test]
+fn take_saved_starts_one_clean_job_and_recording_is_not_delayed() {
+    let (_tmp, app, fakes) = setup();
+    let set = app.create_recording("Me", true, None).unwrap();
+    let take = record_one(&app, &fakes, set.id, 0);
+    // The take comes back as recorded; the copy is made after.
+    assert!(take.clean.is_none());
+    for job in clean_jobs(&app) {
+        app.jobs.wait(job.id).unwrap();
+    }
+    assert_eq!(clean_jobs(&app).len(), 1);
+    let saved = crate::recording::takes(&app.data, set.id, Language::It).unwrap();
+    let record = saved[0].clean.as_ref().expect("cleaned");
+    let copy = crate::recording::take_path(&app.data, set.id, Language::It, &saved[0])
+        .with_file_name(record.file.as_ref().unwrap());
+    assert!(copy.is_file());
+    assert!(crate::recording::take_path(&app.data, set.id, Language::It, &saved[0]).is_file());
+}
+
+// covers: REQ-136
+#[test]
+fn switch_off_makes_no_copy() {
+    let (_tmp, app, fakes) = setup();
+    app.change_settings(crate::settings::SettingsChange {
+        limits: None,
+        model_size: None,
+        pronunciations: None,
+        clean_takes: Some(false),
+    })
+    .unwrap();
+    let set = app.create_recording("Me", true, None).unwrap();
+    record_one(&app, &fakes, set.id, 0);
+    assert!(clean_jobs(&app).is_empty());
+    let saved = crate::recording::takes(&app.data, set.id, Language::It).unwrap();
+    assert!(saved[0].clean.is_none());
+    let names: Vec<String> = std::fs::read_dir(crate::recording::language_dir(
+        &app.data,
+        set.id,
+        Language::It,
+    ))
+    .unwrap()
+    .flatten()
+    .map(|e| e.file_name().to_string_lossy().into_owned())
+    .collect();
+    assert!(names.iter().all(|n| !n.contains(".clean.")), "{names:?}");
+}
+
 // covers: REQ-010, REQ-015, REQ-016, REQ-027, REQ-090, REQ-091, REQ-095
 #[test]
 fn nothing_is_rented_before_the_owner_confirms_a_price() {
@@ -321,7 +389,12 @@ fn nothing_is_rented_before_the_owner_confirms_a_price() {
     assert!(app.cloud_encode(quote.id, true, false).is_err());
     assert_eq!(fakes.cloud.created(), 0);
 
+    // The offers changed at the provider; the owner clicked Send to a provider again.
     fakes.cloud.set_offers(vec![]);
+    app.renew_training_offers(&italian(true)).unwrap();
+    while app.provider_lines().iter().any(|l| l.updating) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let none = app
         .training_quote(set.id, &italian(true))
         .unwrap_err()

@@ -31,6 +31,10 @@ The owner records his own voice once, in Italian and English. A voice model is t
 - The owner downloads the same file to record outside the app and import the takes (REQ-118, REQ-099, REQ-127). The 0.4.0 button that opened it in a markdown application was removed in 0.5.0.
 - Question of the owner, answered: it is possible in one document. The sentences need not be divided into several files, because the app groups them by the `#` heading of their style. The emotion is learned from the style groups, as in 0.2.0 (D29). A tone set per sentence is not in 0.4.0; it would need a marker on each sentence and is later work.
 
+## Take cleaning and level (0.6.0)
+
+Every take, recorded or imported (REQ-028, REQ-099), is cleaned and levelled before training, with filters only: no machine-learning model is used. The steps are rumble removal, reduction of steady background hiss and hum, trimming of silence at both ends, and gain so that the peak falls between -3 and -1 dBFS (D78). The take as recorded stays unchanged beside the cleaned copy (REQ-136). The cleaned copy is used for training whenever it exists. A silent take is rejected; a clipped or too-quiet take is reported and still used (REQ-137).
+
 ## Training
 
 1. The app checks the clips locally and lists problems before anything is rented.
@@ -44,7 +48,7 @@ The owner records his own voice once, in Italian and English. A voice model is t
 
 0.3.0: there is no long-living storage. The checkpoints stay on the instance until the laptop has downloaded and verified them (step 7, as soon as the laptop runs), and step 8 destroys the instance at once after that. If the laptop is off, the instance waits for the waiting time chosen before the rental (REQ-102 to REQ-104).
 
-The training popup has four steps: **Record**, **Send to Vast.ai**, **Progress** (current step, bar, logs, cost so far, **Stop and destroy**) and **Listen and choose**. Closing the popup does not stop training; the sidebar button shows progress and reopens it.
+The training popup has four steps: **Record**, **Send to a provider** (REQ-140), **Progress** (current step, bar, logs, cost so far, **Stop and destroy**) and **Listen and choose**. Closing the popup does not stop training; the sidebar button shows progress and reopens it.
 
 **Listen and choose:** the same test sentences in Italian and English are rendered from several checkpoints. The owner picks the best one and assigns it to an actor.
 
@@ -111,3 +115,12 @@ Catch-up (training and cloud rendering): the state of a training job or a cloud 
 - REQ-125 (implemented): Style row under the bar, for the chosen language: one button per emotional style, red while it has fewer than the minimum of REQ-023 (30 sentences, D30), yellow when it has the minimum but is not complete, green when all its sentences are recorded. Clicking a style selects it, outlines it in a blue neon colour, and shows one of its missing sentences.
 - REQ-126 (implemented): Sentence panel under the style row: the sentence and its style, the buttons previous, record or redo, play and next (REQ-020); once a take exists, a histogram of its level is shown beside the sentence.
 - REQ-127 (implemented): A collapsed Record externally section at the end of the recording step explains how to record outside the app: in one file with all sentences, or in several files with at most one file per style (REQ-099, REQ-100). It has a button to download the markdown script (REQ-118) and a button to select and upload one or more files; uploaded files are matched as in REQ-028 and REQ-099.
+- REQ-135 (implemented): Every take is cleaned and level-normalised by filters only (no machine-learning model) before training: rumble below the voice removed, steady background hiss and hum reduced, silence trimmed at both ends, gain set so that the peak falls between -3 and -1 dBFS. The cleaned copy is the one used for training (0.6.0, D78).
+- REQ-136 (implemented): The take as recorded or imported is kept unchanged beside its cleaned copy. A switch in Settings turns the cleaning off (default: on); with it off no cleaned copy is made and the take is used as recorded. Takes saved before 0.6.0 are cleaned only when the owner asks for it; they are not reprocessed by default.
+- REQ-137 (implemented): A take that is silent, clipped (peak at full scale) or too quiet to reach the window without amplifying noise is marked in the recording step with its reason, and it is listed with the problems of the local check before any rental (REQ-010). A take that is both clipped and too quiet shows one verdict only. A silent take is rejected: it is not used for training and the owner records it again. A clipped or too-quiet take is reported but still used; the owner decides whether to redo it.
+
+## Known limits (0.6.0)
+
+- The cleaning queue is in memory. Cleaning not finished when the app is closed is not resumed at the next start: a new take is cleaned when it is queued, an older take is cleaned only on request.
+- The control that asks for the cleaning of older takes is not yet in the recording step (the cleaning function exists); to be added (Future work).
+- Whether the filter steps colour or damage the voice is judged by listening only (R28); the Settings switch (REQ-136) is the fallback.

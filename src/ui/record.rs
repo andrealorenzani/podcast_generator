@@ -391,6 +391,9 @@ impl Studio {
         for w in items(&sentence["take"]["warnings"]) {
             ui.colored_label(YELLOW, text(w, "message"));
         }
+        if let Some(why) = clean_reason(&sentence["take"]) {
+            ui.colored_label(YELLOW, why);
+        }
         ui.weak("Use the same microphone, gain, room and distance every time. Peaks around -12 to -6 dBFS.");
     }
 
@@ -525,4 +528,11 @@ fn draw_histogram(ui: &mut egui::Ui, histogram: &Value) {
         );
         ui.weak(format!("Peak {:.1} dBFS", num(histogram, "peak_dbfs")));
     });
+}
+
+/// Why the cleaning of a take reported it, when it did (REQ-137).
+pub fn clean_reason(take: &serde_json::Value) -> Option<&'static str> {
+    serde_json::from_value::<crate::audio::clean::Verdict>(take["clean"]["report"].clone())
+        .ok()?
+        .reason()
 }

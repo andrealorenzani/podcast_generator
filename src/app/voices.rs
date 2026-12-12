@@ -19,6 +19,7 @@ use crate::recording::device::Listing;
 use crate::recording::folder::{Orphan, Trouble};
 use crate::recording::progress::{Completion, completion, next_missing};
 use crate::recording::{self, Progress, RecordingSet, Subject, Take};
+use crate::store::DataDir;
 use crate::text::Language;
 use crate::training;
 use crate::voices::{Consent, VoiceMeta};
@@ -215,13 +216,19 @@ impl App {
             Some(item),
             format!("Import of {}", found.name),
             Box::new(move |job| {
-                Import {
+                let known = take_files(&app.data, set, language);
+                let done = Import {
                     data: &app.data,
                     set,
                     language,
                     engines: app.engines.as_ref(),
                 }
-                .run(item, job)
+                .run(item, job);
+                // The takes the import made get their cleaned copy.
+                for file in take_files(&app.data, set, language).difference(&known) {
+                    app.request_clean(set, language, file);
+                }
+                done
             }),
         )
     }
@@ -310,9 +317,11 @@ impl App {
             .start(&self.data, self.capture.clone(), device, channel, subject)
     }
 
-    pub fn stop_recording(&self) -> Result<Take> {
+    pub fn stop_recording(self: &Arc<Self>) -> Result<Take> {
         let (subject, path) = self.recorder.stop()?;
-        recording::finish_take(&self.data, &subject, &path)
+        let take = recording::finish_take(&self.data, &subject, &path)?;
+        self.request_clean(subject.set, subject.language, &take.file);
+        Ok(take)
     }
 
     pub fn take_audio(&self, set: Uuid, language: Language, sentence: &str) -> Result<PathBuf> {
@@ -365,4 +374,13 @@ impl App {
         }
         crate::voices::import(&self.data, Path::new(file.trim()), consent)
     }
+}
+
+/// The file names of the takes of a voice in a language.
+fn take_files(data: &DataDir, set: Uuid, language: Language) -> std::collections::HashSet<String> {
+    recording::takes(data, set, language)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.file)
+        .collect()
 }

@@ -2,7 +2,7 @@
 
 This is the technical overview of the voice-cloned podcast app. The business side is in [business.md](business.md).
 
-Status: 0.1.0 to 0.3.0 are built (see the [changelog](changelog.md)). 0.4.0 is in development: a native window replaces the web page, and four GPU providers (Vast.ai, GPU.ai, Packet.ai, RunPod) are used under the same cost rules, each with the risk confirmation its deadline requires. The module architecture of the built code is in `docs/code-architecture.md` (written by the principal engineer).
+Status: 0.1.0 to 0.3.0 are built (see the [changelog](changelog.md)). 0.4.0 is in development: a native window replaces the web page, and four GPU providers (Vast.ai, GPU.ai, Packet.ai, RunPod) are used under the same cost rules, each with the risk confirmation its deadline requires. The module architecture of the built code is in `docs/code-architecture.md` (written by the principal engineer). 0.6.0 is planned: take cleaning with filters only, and offers searched in the background.
 
 ## Overview
 
@@ -21,6 +21,8 @@ Status: 0.1.0 to 0.3.0 are built (see the [changelog](changelog.md)). 0.4.0 is i
 - [architecture-ui.md](architecture-ui.md): native window: toolkit choice, structure, threads, editor, script document, platform launchers (0.4.0).
 - [architecture-providers.md](architecture-providers.md): GPU providers: trait, deadlines, confirmations, access, status (0.4.0). The comparison itself is in the git-ignored `docs/provider-comparison.md`.
 - [architecture-recording.md](architecture-recording.md): 0.5.0 design of the training data folder, the recording step, the rental and training forms, Check costs and text saving (planned).
+- [architecture-cleaning.md](architecture-cleaning.md): 0.6.0 take cleaning with filters only: steps, files, reports, how it runs (planned).
+- [architecture-offers.md](architecture-offers.md): 0.6.0 background offer searches: triggers, threads, stale results, rate limits (planned).
 - [architecture-security.md](architecture-security.md): threat model, controls, secrets, cost safety, privacy, supply chain.
 - [architecture-quality.md](architecture-quality.md): non-functional targets (speed, memory, reliability, portability), test strategy, MSRV.
 - [architecture-dependencies.md](architecture-dependencies.md): Rust crates and Python packages with licence, version and reason; rejected options.
@@ -69,11 +71,16 @@ The module architecture of the code: `docs/code-architecture.md` (written by the
 | Rental and training forms (0.5.0, planned) | One dropdown model: provider values from the offers, app values fixed; default from the last settings that fit, else the cheapest; the quote's values are used at rental | Owner's REQ-130 and the best-default rule D72 (ADR-071) |
 | Check costs (0.5.0, planned) | Existing formulas plus upload time; forecast shown as a range, speed measured per GPU model; creates nothing | REQ-131 and R7 (ADR-072) |
 | Text saving (0.5.0, planned) | Save writes the current format atomically; format change reformats with pure functions and refuses when the text has errors | REQ-133, REQ-134 (ADR-073) |
+| Take cleaning (0.6.0, planned) | Filters only, no model: 80 Hz high-pass, spectral gate on the quietest frames, silence trim, peak to -2 dBFS (window -3..-1); a `.clean.wav` copy beside the raw take; three streaming passes | Owner's request (D78, REQ-135); R28 artefacts, switch as fallback (ADR-075, ADR-076) |
+| Take reports (0.6.0, planned) | Silent, clipped, too quiet and no-pause takes are reported with their reason and kept; no copy for a silent take | REQ-137 (T85) |
+| Offer search (0.6.0, planned) | Background search per provider on Train a voice model and renewed on every Send; one search per provider at a time, stale results dropped, per-provider errors | REQ-138..140, D79..D80 (ADR-077) |
+| Offer limits (0.6.0, planned) | At least 5 s between searches of one provider; HTTP 429 honoured up to 30 s; the quote uses the offer the owner sees | R29; ADR-078, ADR-079 |
 
 Full decision records (context, alternatives, reasons) are in the architect's notes; the table above is the public summary.
 
 ## Open points
 
+- 0.6.0 (no owner question open; defaults D78..D81 are minor): acceptance by the owner listening to cleaned takes against the raw ones and tuning the window (R28); one live offer search with approval (D81); the cleaning speed and memory on the owner's laptop (R-S49).
 - 0.5.0 owner answers (settled): Q1 a provider field with no choice is read-only ("provider decides"), the app's own fields stay dropdowns (REQ-130); Q2 takes of a deleted voice are kept and listed as "takes without a voice", deleted only with "Delete takes" and a confirmation; Q3 edits made to `script.md` outside the app are read when the recording step opens, at training and at import matching (REQ-119). No open question remains for 0.5.0.
 - 0.4.0 owner answers (2026-12-11): Q1 GPU.ai: one deadline = run-time limit + window, warned in the quote; Q2 Packet.ai: rental with the risk confirmation each time, no upper bound when the laptop is off; Q3 RunPod: offered, flagged, confirmation until the live check; Q4 launchers: Linux desktop entry, macOS application bundle and Windows shortcut built by CI, installers later.
 - 0.4.0 [verify live, owner-approved, not in tests]: RunPod container-exit termination and the `PUBLIC_KEY` path; GPU.ai deadline timing from `running`, billing start, SSH fields and cost currency, and the registration and removal of the account key; Packet.ai access details (`connection`), the standing key and any timer; Vast.ai billing endpoint and units; scoped keys.

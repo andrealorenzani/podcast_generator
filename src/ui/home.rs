@@ -198,6 +198,8 @@ impl Studio {
                     format!("Training {}%", (p * 100.0).round())
                 });
                 if ui.button(label).clicked() {
+                    // The offers of the providers are searched while the owner records.
+                    self.app.start_training_search();
                     self.open_voices();
                 }
                 ui.add_space(12.0);

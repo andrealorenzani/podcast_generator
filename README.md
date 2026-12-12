@@ -1,8 +1,8 @@
 # Voice Podcast
 
-![version](https://img.shields.io/badge/version-0.5.0-blue)
+![version](https://img.shields.io/badge/version-0.6.0-blue)
 ![build](https://github.com/andrealorenzani/podcast_generator/actions/workflows/build.yml/badge.svg)
-![coverage](https://img.shields.io/badge/coverage-91.6%25-green)
+![coverage](https://img.shields.io/badge/coverage-91.9%25-green)
 ![rust](https://img.shields.io/badge/rust-1.100%2B-orange)
 ![licence](https://img.shields.io/badge/licence-GPL--3.0-blue)
 ![eframe](https://img.shields.io/badge/eframe-0.38.0-blue)
@@ -62,6 +62,11 @@ menu) and `--help` for all of them.
 - Recording goes one sentence at a time, with a completion bar per language. The microphone
   list shows input devices only. A voice can be renamed or deleted; a deleted voice's takes stay
   under "takes without a voice" until you delete them.
+- Each take is cleaned before training: rumble and steady hiss or hum are reduced, silence is
+  trimmed at both ends, and the level is set so that the peak falls between -3 and -1 dBFS. Training
+  uses the cleaned copy; the take as recorded is kept beside it. A switch in Settings turns the
+  cleaning off (on by default). A silent take is rejected and must be recorded again; a clipped or
+  too-quiet take is marked in the recording step and still used.
 - Installing the speech software from Settings needs about 35 GB of free disk space. It
   works on Linux x86_64 and on macOS with Apple silicon, not yet on Windows. An existing
   speech installation must be reinstalled from Settings before you import audio.
@@ -84,12 +89,12 @@ menu) and `--help` for all of them.
 
 ## Latest changes
 
+- **0.6.0** — every take is cleaned before training with filters only (no machine-learning model), and the take as recorded is kept beside the cleaned copy; a Settings switch turns the cleaning off; silent takes are rejected, and clipped or too-quiet takes are reported; the provider lists load in the background when Train a voice model is clicked, refresh on every Send to a provider, and each provider shows its own error.
 - **0.5.0** — training data is kept per voice in a training-data folder and training can be resumed after the app was closed; the recording step is redesigned (one sentence at a time, progress bars, a level meter, a histogram, and a collapsed "Record externally" section); the microphone list shows input devices only; voices can be renamed and deleted; the provider form has dropdowns with defaults; Check costs shows the cost and the forecast time; Save text, with the text rewritten when the format changes. Back up the `voice-podcast/` folder before the first start of 0.5.0, because takes move once to the new folder.
 - **0.4.0** — the program has its own native window instead of a web page, with no local server
   and no browser; GPU.ai, Packet.ai and RunPod join Vast.ai as cloud providers; the recording script
   can be opened as a markdown document; the Linux desktop entry, and the macOS and Windows builds
   made by CI (unsigned, not tested).
-- **0.3.0** — overlapping turns and interruptions in the script; recordings made outside the app can be imported as training clips; a finished rented result waits for the download window you choose, and the rented machine is destroyed after a verified download.
 
 Older changes: [changelog](docs/changelog.md) and the release notes in [releases](releases/).
 
@@ -101,6 +106,7 @@ Older changes: [changelog](docs/changelog.md) and the release notes in [releases
 - Cloud rental is tested against fake servers only, not yet against the live services of Vast.ai, GPU.ai, Packet.ai and RunPod.
 - Packet.ai has no machine timer and no cost reading; if the laptop is off when a result is waiting, the machine runs until you destroy it.
 - Voice quality is judged by listening only.
+- Take cleaning uses filters only. A take with no quiet pause to measure the background noise is not noise-reduced. Takes recorded before 0.6.0 are not cleaned unless a cleaning control is added, and cleaning not finished when the app closes is not resumed.
 - A take is capped at 60 s; a recording has no total limit.
 - A finished result waits on its rented machine only for the download window. If the laptop is off or the app is closed when the window ends, the machine is destroyed and the result is lost. A download still running at the end of the window is cut.
 - At start-up, a rented machine whose results are already downloaded is destroyed without asking.

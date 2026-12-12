@@ -20,6 +20,7 @@ Trusted: the laptop OS account, the Python environment pinned by the app, the ow
 - The app opens **no network listener**: no port, no server, no browser. The Host, Origin and session-token checks of 0.1.0 to 0.3.0 and the loopback API limits are removed with the web layer (ADR-050). Other programs on the laptop cannot call the app.
 - Outbound HTTPS only: the four provider APIs (only those with a key set), the one-time downloads (uv, Python packages, model weights). No telemetry.
 - The window reads only the files the owner picks in the file dialog, the data folder and the voice's `script.md`.
+- 0.6.0 (planned): offer searches run on background threads and are read-only, over HTTPS only, with no key in their messages; take cleaning is local (no network), see [cleaning](architecture-cleaning.md) and [offers](architecture-offers.md).
 
 ## Threats and controls
 

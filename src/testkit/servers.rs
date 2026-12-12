@@ -37,16 +37,32 @@ impl Request {
 pub struct Reply {
     pub status: u16,
     pub body: Value,
+    /// Sent as `Retry-After`.
+    pub retry_after: Option<u64>,
+}
+
+/// An answer 429: slow down, try again in `seconds`.
+pub fn throttled(seconds: u64) -> Reply {
+    Reply {
+        status: 429,
+        body: Value::Null,
+        retry_after: Some(seconds),
+    }
 }
 
 pub fn ok(body: Value) -> Reply {
-    Reply { status: 200, body }
+    Reply {
+        status: 200,
+        body,
+        retry_after: None,
+    }
 }
 
 pub fn status(status: u16) -> Reply {
     Reply {
         status,
         body: Value::Null,
+        retry_after: None,
     }
 }
 
@@ -115,9 +131,12 @@ impl FakeServer {
                 } else {
                     reply.body.to_string()
                 };
+                let extra = reply
+                    .retry_after
+                    .map_or(String::new(), |s| format!("Retry-After: {s}\r\n"));
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {} X\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     reply.status,
                     body.len()
                 );
@@ -232,6 +251,7 @@ pub fn gpuai() -> (FakeServer, SharedShop) {
                 Reply {
                     status: 202,
                     body: json!({"id": id}),
+                    retry_after: None,
                 }
             }
             ("GET", "/instances") => ok(
@@ -248,6 +268,7 @@ pub fn gpuai() -> (FakeServer, SharedShop) {
                 Reply {
                     status: 202,
                     body: Value::Null,
+                    retry_after: None,
                 }
             }
             ("GET", "/usage") => ok(json!({"buckets": [
@@ -289,6 +310,7 @@ pub fn runpod() -> (FakeServer, SharedShop) {
                 Reply {
                     status: 201,
                     body: json!({"id": id}),
+                    retry_after: None,
                 }
             }
             ("GET", "/pods") => ok(
