@@ -460,3 +460,152 @@ fn unreadable_text_is_not_changed() {
         "discussion:\n    - Andrea\n        Hello.\n"
     );
 }
+
+fn emotions(parsed: &Parsed) -> Vec<(Option<String>, Link, String)> {
+    parsed
+        .turns
+        .iter()
+        .map(|t| (t.emotion.clone(), t.link, t.paragraphs[0].clone()))
+        .collect()
+}
+
+// covers: REQ-143
+#[test]
+fn an_emotion_tag_is_read_in_the_three_formats() {
+    let plain = "Andrea: [Cheerful] Good morning.\nBeatrice: [interrupt] [serious] No.\nAndrea: [whispered][overlap] Shh.\nBeatrice: Plain.\n";
+    let yaml = "discussion:\n    - Andrea\n        [cheerful] Good morning.\n    - Beatrice\n        [interrupt] [SERIOUS] No.\n    - Andrea\n        [overlap] [whispered] Shh.\n    - Beatrice\n        Plain.\n";
+    let xml = "<discussion>\n<Andrea emotion=\"cheerful\">Good morning.</Andrea>\n<Beatrice interrupt=\"yes\" emotion=\"Serious\">No.</Beatrice>\n<Andrea overlap=\"yes\" emotion=\"whispered\">Shh.</Andrea>\n<Beatrice>Plain.</Beatrice>\n</discussion>\n";
+    let expected = vec![
+        (
+            Some("cheerful".to_string()),
+            Link::Sequential,
+            "Good morning.".to_string(),
+        ),
+        (
+            Some("serious".to_string()),
+            Link::Interrupt,
+            "No.".to_string(),
+        ),
+        (
+            Some("whispered".to_string()),
+            Link::Overlap,
+            "Shh.".to_string(),
+        ),
+        (None, Link::Sequential, "Plain.".to_string()),
+    ];
+    for (text, format) in [
+        (plain, Format::Plain),
+        (yaml, Format::Yaml),
+        (xml, Format::Xml),
+    ] {
+        let parsed = parse(text, Some(format), &actors());
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "{format:?}: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(emotions(&parsed), expected, "{format:?}");
+    }
+}
+
+// covers: REQ-143, REQ-043
+#[test]
+fn an_unknown_or_doubled_emotion_tag_is_an_error() {
+    for (text, format) in [
+        ("Andrea: [furious] Hello.", Format::Plain),
+        (
+            "discussion:\n    - Andrea\n        [furious] Hello.\n",
+            Format::Yaml,
+        ),
+        (
+            "<discussion><Andrea emotion=\"furious\">Hello.</Andrea></discussion>",
+            Format::Xml,
+        ),
+    ] {
+        let parsed = parse(text, Some(format), &actors());
+        assert!(parsed.has_errors(), "{format:?}");
+        let message = &parsed.diagnostics[0].message;
+        assert!(
+            message.contains("furious") && message.contains("cheerful"),
+            "{message}"
+        );
+    }
+    let two = parse(
+        "Andrea: [sad] [tender] Hello.",
+        Some(Format::Plain),
+        &actors(),
+    );
+    assert!(two.has_errors());
+    // Text that only looks like a tag is spoken as before.
+    let spoken = parse("Andrea: [1] See you.", Some(Format::Plain), &actors());
+    assert!(!spoken.has_errors());
+    assert_eq!(spoken.turns[0].paragraphs[0], "[1] See you.");
+}
+
+// covers: REQ-134, REQ-143
+#[test]
+fn rewriting_the_format_keeps_the_emotion_tags() {
+    let text = "Andrea: [cheerful] Good morning.\nBeatrice: [overlap] [sad] Oh.\n";
+    let original = parse(text, Some(Format::Plain), &actors());
+    let mut current = text.to_string();
+    let mut from = Format::Plain;
+    for to in [Format::Xml, Format::Yaml, Format::Plain] {
+        current = reformat(&current, from, to, &actors()).unwrap();
+        from = to;
+        let again = parse(&current, Some(to), &actors());
+        assert_eq!(emotions(&again), emotions(&original), "{to:?}");
+    }
+}
+
+/// The blocks opened by "```example" in a guide: complete scripts, with actors Andrea and
+/// Beatrice, that the app must read without errors.
+fn example_blocks(guide: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut open: Option<String> = None;
+    for line in guide.lines() {
+        match (&mut open, line.trim_end()) {
+            (None, "```example") => open = Some(String::new()),
+            (Some(_), "```") => blocks.extend(open.take()),
+            (Some(block), text) => {
+                block.push_str(text);
+                block.push('\n');
+            }
+            (None, _) => {}
+        }
+    }
+    blocks
+}
+
+// covers: REQ-145, REQ-142
+#[test]
+fn the_script_guide_examples_are_read_without_errors_and_every_tag_is_listed() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/script-guide.md");
+    let guide = std::fs::read_to_string(path).expect("docs/script-guide.md must exist");
+    let blocks = example_blocks(&guide);
+    assert!(
+        !blocks.is_empty(),
+        "the guide needs an example script in a block opened by ```example"
+    );
+    for block in &blocks {
+        let parsed = parse(block, None, &actors());
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "example of the guide: {:?}\n{block}",
+            parsed.diagnostics
+        );
+        assert!(!parsed.turns.is_empty());
+    }
+    // The generated example must show an emotion tag, so the reader sees how it is used.
+    assert!(blocks.iter().any(|b| {
+        parse(b, None, &actors())
+            .turns
+            .iter()
+            .any(|t| t.emotion.is_some())
+    }));
+    for tag in emotion_tags() {
+        assert!(
+            guide.contains(&format!("[{tag}]")),
+            "tag [{tag}] is not in the guide"
+        );
+    }
+}

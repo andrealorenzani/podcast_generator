@@ -56,9 +56,31 @@ impl VoiceSpec {
     }
 }
 
+/// The emotional style of a line, with the clip that shows it when the voice has one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Emotion {
+    pub name: String,
+    pub reference: Option<StyleReference>,
+}
+
+/// A clip, and what it says, that the base model imitates for one style.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyleReference {
+    pub audio: PathBuf,
+    pub text: String,
+    /// The base model that clones it.
+    pub model: String,
+}
+
 /// One loaded voice.
 pub trait TtsEngine {
-    fn render(&mut self, text: &str, language: Language, seed: u64) -> Result<Audio>;
+    fn render(
+        &mut self,
+        text: &str,
+        language: Language,
+        seed: u64,
+        emotion: Option<&Emotion>,
+    ) -> Result<Audio>;
     /// Largest memory use so far, when the engine reports it.
     fn peak_memory_mb(&self) -> Option<u64>;
 }
@@ -176,14 +198,27 @@ impl ProcessEngine {
 }
 
 impl TtsEngine for ProcessEngine {
-    fn render(&mut self, text: &str, language: Language, seed: u64) -> Result<Audio> {
+    fn render(
+        &mut self,
+        text: &str,
+        language: Language,
+        seed: u64,
+        emotion: Option<&Emotion>,
+    ) -> Result<Audio> {
         let out = self.scratch.join(format!("{}.wav", Uuid::new_v4()));
-        let result = self
-            .call(&json!({
-                "cmd": "render", "text": text, "language": language.model_name(),
-                "seed": seed, "out": out,
-            }))
-            .and_then(|_| read_wav(&out));
+        let mut request = json!({
+            "cmd": "render", "text": text, "language": language.model_name(),
+            "seed": seed, "out": out,
+        });
+        if let Some(emotion) = emotion {
+            request["emotion"] = json!(emotion.name);
+            if let Some(reference) = &emotion.reference {
+                request["reference"] = json!(reference.audio);
+                request["reference_text"] = json!(reference.text);
+                request["reference_model"] = json!(reference.model);
+            }
+        }
+        let result = self.call(&request).and_then(|_| read_wav(&out));
         let _ = std::fs::remove_file(&out);
         result
     }
@@ -265,7 +300,7 @@ done
             speaker: "owner".into(),
         };
         let mut engine = factory.load(&voice).unwrap();
-        let audio = engine.render("Ciao", Language::It, 7).unwrap();
+        let audio = engine.render("Ciao", Language::It, 7, None).unwrap();
         assert_eq!(audio.rate, 24_000);
         assert_eq!(engine.peak_memory_mb(), Some(1234));
         drop(engine);

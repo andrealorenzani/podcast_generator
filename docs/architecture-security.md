@@ -7,7 +7,7 @@ Back to the [architecture overview](architecture.md). The app is for one owner o
 | Asset | Who may see it | Where it lives |
 |---|---|---|
 | Provider API keys (Vast.ai, GPU.ai, Packet.ai, RunPod) | The owner's session only | System keyring, else a `0600` file in the data folder; never in logs, job files, rented machines or the window after saving |
-| Recordings and voice models | The owner; the rented machine only during a job (REQ-015) | Data folder, mode `0700` |
+| Recordings and voice models | The owner; the rented machine only during a job (REQ-015) | Data folder; voice folder `0700`, its files `0600` (0.6.1); see [voice folder](architecture-voice-folder.md) |
 | Episode text and `script.md` | The owner; the rented machine only for cloud rendering | Data folder |
 | Instance key or one-off public key (per rental) | The job; the rented machine (its own instance only) | Job file, mode `0600` |
 | Imported recordings | The owner; the laptop only (transcript check runs locally) | Data folder, `recordings/<voice>/<lang>/imports/` |

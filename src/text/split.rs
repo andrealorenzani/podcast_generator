@@ -27,6 +27,8 @@ pub struct Segment {
     pub pause_ms: u32,
     /// Set on the first sentence of a turn: how the turn begins.
     pub turn_start: Option<Link>,
+    /// The emotion tag of the turn, on every sentence of it.
+    pub emotion: Option<String>,
 }
 
 fn ends_with_abbreviation(sentence: &str, language: Language) -> bool {
@@ -103,6 +105,7 @@ pub fn segments(turns: &[Turn], language: Language, list: &[Pronunciation]) -> V
                     text,
                     pause_ms,
                     turn_start: start.take(),
+                    emotion: turn.emotion.clone(),
                 });
             }
         }
@@ -150,6 +153,7 @@ mod tests {
             paragraphs: vec!["Uno. Due.".into(), "Sono 3. ...".into()],
             line: 1,
             link: Link::Overlap,
+            emotion: None,
         };
         let out = segments(&[turn], Language::It, &[]);
         let pauses: Vec<u32> = out.iter().map(|s| s.pause_ms).collect();

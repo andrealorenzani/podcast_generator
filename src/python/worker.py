@@ -4,7 +4,8 @@
 
 Requests: {"cmd": "ping"}
           {"cmd": "load", "kind": "trained" | "cloned" | "design", ...}
-          {"cmd": "render", "text": ..., "language": ..., "seed": ..., "out": ...}
+          {"cmd": "render", "text": ..., "language": ..., "seed": ..., "out": ...,
+           optional "emotion", "reference", "reference_text", "reference_model"}
           {"cmd": "transcribe", "audio": ..., "language": "it" | "en"}
 Answers:  {"ok": true, "peak_memory_mb": ...} (with "text" after "transcribe")
           or {"ok": false, "error": ...}
@@ -45,7 +46,10 @@ def main():
             elif command == "render":
                 if voice is None:
                     raise RuntimeError("no voice is loaded")
-                voice.speak(request["text"], request["language"], request["seed"], request["out"])
+                voice.speak(
+                    request["text"], request["language"], request["seed"], request["out"],
+                    style=request,
+                )
             elif command == "transcribe":
                 import speech
 

@@ -16,7 +16,7 @@ work; anything that waits for the network or a big file runs on a worker thread
 | `providers` | the GPU providers: the capability table, a shared HTTP client, and the adapters `gpuai`, `runpod`, `packetai` |
 | `app` | use cases: `episodes` (encoding, Save text, reformat), `voices` (recording step, rename, takes without a voice, script download), `cloud` (offers, Check costs, quotes, rented jobs), `offers` (the offer board: one slot per provider, background searches), `instances` (rented machines, catch-up, costs) |
 | `choices` | the dropdowns of a rental form: provider fields from the offers, the app's own lists, the best default (the last rental if it still fits, else the cheapest) |
-| `text` | plain, YAML and XML readers (with the overlap and interrupt marks), `render` (turns back to text, reformat between formats), normalisation, splitting into sentences |
+| `text` | plain, YAML and XML readers (with the overlap and interrupt marks and the emotion tag `[cheerful]` / `emotion="cheerful"`, one of the eleven style names), `render` (turns back to text, reformat between formats), normalisation, splitting into sentences |
 | `actors`, `settings`, `episode` | saved configuration and episodes |
 | `recording` | sound card capture (`device`: only microphones are listed, raw ALSA routes hidden when a named card exists), scripts to read in eleven styles, takes written while recorded; `folder` (the `training-data/<voice name>/` folders: found by voice id, one-time move from `recordings/`, rename, delete), `progress` (completion bar, style colours, next sentence), `script_doc` (the markdown script document of a voice) |
 | `audio` | WAV, resampling, clip checks, loudness, MP3 export; `clean` (take cleaning with filters only: high-pass, spectral gate, trim, gain; three streaming passes); `timeline` (where each turn is heard), `decode` (WAV and MP3 from outside), `cut` (cutting at pauses) |
@@ -28,7 +28,7 @@ work; anything that waits for the network or a big file runs on a worker thread
 | `rental` | life of a rented machine: create, run, resume, destroy and confirm; `record` (state on disk), `transfer` (checked upload and download) |
 | `vast`, `ssh` | the `CloudApi` trait every provider implements, with the Vast.ai REST client; `ssh` and `scp` calls |
 | `cost` | limits, the owner's choice of machine, `forecast` (Check costs: time in parts and as a range, cost), price quotes to confirm, spending record |
-| `voices`, `models` | saved voices, backup files; pinned model versions |
+| `voices`, `models` | saved voices (portable folder: `references/<lang>/<style>.wav`, `references.json`, `how-to-load.txt`, every file listed with size and SHA-256, owner-only modes on Unix), backup files; pinned model versions |
 | `jobs` | queues, progress, cancel, state on disk; kinds include `Clean` (cleaned copies of saved takes) |
 | `python_env` | installation of the speech software |
 | `store`, `secrets`, `system`, `error` | files, provider keys, operating system, errors |
@@ -124,6 +124,14 @@ work; anything that waits for the network or a big file runs on a worker thread
   it asks the provider (on a worker thread, never the window thread). A 429 is read in
   `providers/http.rs` and `vast.rs`: `Retry-After` up to 30 s is waited, more fails as
   `Error::RateLimited`. The window re-reads shown lists when `Board::version()` changes.
+
+## Emotion tags and the voice folder (0.6.1)
+
+- `text::Turn.emotion` (the style id) flows through `split::Segment` to `generation::Line.emotion`; the clip key adds the style only for tagged lines, so untagged keys are those of 0.6.0.
+- At install (`training::choose`), `voices::choose_references` picks per language and style the usable take of 3 to 10 s closest to 6 s (the earlier on a tie) and copies its cleaned audio to `references/`; `voices::style_set` reads them back.
+- `generation::ResolvedVoice::emotion` gives the engine an `engine::Emotion` (style name and, when the voice has the clip, a `StyleReference`); without a clip the default voice is used and the render log counts these lines (never their text). `speech.py` imitates the clip with the base model for trained voices and appends the style to the description for design voices.
+- `cloud_render::build_bundle` writes `emotion`, `reference`, `reference_text`, `reference_model` on each tagged line and copies the clip it uses.
+- Tests: `tests/guides.rs` reads the README table of contents, the Usage link and the guides; the example blocks (opened by three backticks and `example`) of `docs/script-guide.md` are parsed by `text::tests`.
 
 ## No server
 

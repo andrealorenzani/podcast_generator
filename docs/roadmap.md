@@ -10,6 +10,11 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Cleaning progress and stop** — show the take cleaning progress and a stop button beyond the job card (source: 0.6.0, postponed from the 0.6.0 request).
 - **Noise verdict for takes** — when a take has no quiet pause to measure the background noise, the cleaning says so and does not reduce the noise; the recording step should show this, and REQ-137 should list it (source: 0.6.0, code review).
 - **Encoding popup wording** — rename "Send to Vast.ai" in the encoding popup to "Send to a provider" (source: 0.6.0, postponed from the 0.6.0 request).
+- **Per-style audio for described voices** — a voice described in words has no trained model, so an emotion tag does not change its audio; give each style its own reference through the design model or the Design at render time (source: 0.6.1, known limitation).
+- **Style clips for older voices** — voices made before 0.6.1 have no per-style reference clips, so their tags use the default voice; rebuild the clips from the takes when they still exist (source: 0.6.1, known limitation).
+- **Live check of emotion tags and cloning** — verify live and by listening the effect of the tags on trained voices, the memory needed by the base model next to the checkpoint, and cloning from clips of 3 to 10 seconds (source: 0.6.1, owner check).
+- **Remote render on a real machine** — the remote render path has not been run on a real machine yet (source: 0.6.1, known limitation).
+- **Encryption of the voice folder** — the trained voice folder is kept unencrypted at rest, readable only by its owner (source: 0.6.1, REQ-147).
 - **Background offer search on other providers** — live search on a provider other than Vast.ai needs the owner's approval and rate limits (source: 0.6.0, REQ-115 and D81, risk R29).
 
 - **Chatterbox Multilingual fallback** — a second local speech model, used only if Qwen3-TTS does not satisfy the owner; its licence (MIT) and Italian quality must be checked first (source: 0.1.0, rejected-model fallback, not built).
@@ -27,6 +32,12 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Microphone detection rule** — the audio list shows only input devices by name prefixes; a microphone whose name matches none of the raw-name prefixes can still pass the filter, so the rule needs refining (source: 0.5.0, business REQ-123).
 - **Forecast-time model for Check costs** — the forecast time to complete a training or cloud render needs a model based on the chosen options and files (source: 0.5.0, business REQ-131).
 - **Training speed setting** — the speed setting changes to `training_speed` with `gpu` and `hours_per_epoch` fields (source: 0.5.0, architecture future work).
+
+- **Emotion tag rendering depends on the voice model** — how audible a tag is depends on the voice model and is judged by listening; the tag needs a check on real voices (source: 0.6.1, business R30). Cloning with 3-10 s style clips and the style word in the instruction for voice-description actors are untested too (source: 0.6.1, architecture future work).
+- **Voice folder size and install time** — about 25 MB more per voice folder and an install under 2 s are estimates; check them at the first real use (source: 0.6.1, architecture future work).
+- **Loading the portable voice folder outside the app** — the trained model is saved in a form reusable outside the app (REQ-146); a loader or documented steps are still to be written (source: 0.6.1, owner's request).
+- **Optional encryption of the voice folder** — the folder is only readable by the owner (REQ-147); encrypting the model at rest is an option, not yet decided (source: 0.6.1, business D88 and R31). A candidate is a key in the OS keyring, which conflicts with loading the folder outside the app; the owner decides.
+- **Style references for voices trained before 0.6.1** — those voices have no style reference clips, so tagged lines fall back to the default reference; a later step can cut the clips from the training takes when they still exist (source: 0.6.1, architecture future work).
 
 ## Performance
 
@@ -74,6 +85,8 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Download cut at the end of the window** — a download still running when the window ends is cut and its result is lost; the way to keep it (wait for the download, or extend the window) is to be decided (source: 0.3.0, known limitation).
 - **Owner acceptance of 0.5.0** — live on the owner's laptop: the recording screens and the microphone list on ALSA; one training resumed after closing the app; one Check costs estimate against the amount billed; save and download dialogs on macOS and Windows are checked by CI only, so a manual check follows when a machine is available (source: 0.5.0, owner acceptance and architecture future work).
 - **Owner acceptance after 0.6.0** — the owner listens to the cleaned takes against the raw ones (see Live check of cleaned takes) and tunes the loudness window; one live offer search on a provider other than Vast.ai, with the owner's approval (see Background offer search on other providers); a check that no instance is left (source: 0.6.0, owner acceptance plan).
+
+- **Owner acceptance of the emotion tag by listening** — the owner listens to tagged turns on a trained voice and judges the emotional style (source: 0.6.1, business R30).
 
 ## Packaging
 

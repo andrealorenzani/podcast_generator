@@ -76,21 +76,71 @@ const MARKS: [(&str, Link); 2] = [
     ("[interrupt]", Link::Interrupt),
 ];
 
-/// Removes the marks at the start of `text` and returns them.
-fn take_marks(text: &mut String) -> Vec<Link> {
-    let mut found = Vec::new();
+/// What stands in square brackets at the start of a turn.
+#[derive(Default)]
+struct Leading {
+    links: Vec<Link>,
+    emotions: Vec<String>,
+    unknown: Vec<String>,
+}
+
+/// The emotion tags: the identifiers of the emotional styles (REQ-086).
+pub fn emotion_tags() -> Vec<&'static str> {
+    crate::recording::scripts::styles()
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect()
+}
+
+/// The canonical spelling of an emotion tag (ignoring case), if it is one.
+pub fn emotion_tag(name: &str) -> Option<String> {
+    crate::recording::scripts::styles()
+        .iter()
+        .find(|s| s.id.eq_ignore_ascii_case(name))
+        .map(|s| s.id.clone())
+}
+
+/// `[word]` at the start of `text`: the word and what follows it.
+fn bracket_word(text: &str) -> Option<(&str, &str)> {
+    let inner = text.strip_prefix('[')?;
+    let (word, rest) = inner.split_once(']')?;
+    let valid = !word.is_empty()
+        && word.len() <= 20
+        && word.chars().all(|c| c.is_ascii_alphabetic() || c == '-');
+    valid.then(|| (word, rest.trim_start()))
+}
+
+/// Removes the marks and emotion tags at the start of `text` and returns them.
+fn take_marks(text: &mut String) -> Leading {
+    let mut found = Leading::default();
     let mut rest = text.as_str();
-    while let Some((mark, link)) = MARKS.iter().find(|(mark, _)| {
-        rest.get(..mark.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(mark))
-    }) {
-        if !found.contains(link) {
-            found.push(*link);
+    while let Some((word, after)) = bracket_word(rest) {
+        let lower = word.to_ascii_lowercase();
+        match MARKS
+            .iter()
+            .find(|(mark, _)| mark[1..mark.len() - 1] == lower)
+        {
+            Some((_, link)) => {
+                if !found.links.contains(link) {
+                    found.links.push(*link);
+                }
+            }
+            None => match emotion_tag(word) {
+                Some(tag) => found.emotions.push(tag),
+                None => found.unknown.push(word.to_string()),
+            },
         }
-        rest = rest[mark.len()..].trim_start();
+        rest = after;
     }
     *text = rest.to_string();
     found
+}
+
+fn unknown_emotion_message(name: &str) -> String {
+    format!(
+        "unknown emotion tag '[{name}]': use one of {} (see docs/script-guide.md)",
+        emotion_tags().join(", ")
+    )
 }
 
 const BOTH_MARKS: &str = "a turn either overlaps or interrupts: keep only one of the two marks";
@@ -103,6 +153,8 @@ pub struct Turn {
     /// 1-based line where the turn starts.
     pub line: usize,
     pub link: Link,
+    /// The emotional style of the turn (an emotion tag), if it has one.
+    pub emotion: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -168,6 +220,7 @@ struct Open {
     actor: String,
     line: usize,
     link: Link,
+    emotion: Option<String>,
     paragraphs: Vec<Vec<String>>,
 }
 
@@ -195,6 +248,7 @@ impl Builder {
             actor: actor.to_string(),
             line,
             link: Link::default(),
+            emotion: None,
             paragraphs: vec![Vec::new()],
         });
     }
@@ -203,6 +257,19 @@ impl Builder {
     fn link(&mut self, link: Link) {
         if let Some(open) = &mut self.open {
             open.link = link;
+        }
+    }
+
+    /// Sets the emotion of the open turn, for the formats that do it outside the text.
+    fn emotion(&mut self, name: &str) {
+        let line = self.open.as_ref().map_or(1, |o| o.line);
+        match emotion_tag(name) {
+            Some(tag) => {
+                if let Some(open) = &mut self.open {
+                    open.emotion = Some(tag);
+                }
+            }
+            None => self.error(line, unknown_emotion_message(name)),
         }
     }
 
@@ -232,6 +299,7 @@ impl Builder {
             actor,
             line,
             mut link,
+            mut emotion,
             paragraphs,
         }) = self.open.take()
         else {
@@ -246,11 +314,20 @@ impl Builder {
             && let Some(first) = paragraphs.first_mut()
         {
             let marks = take_marks(first);
-            if marks.len() > 1 {
+            if marks.links.len() > 1 {
                 self.error(line, BOTH_MARKS);
             }
-            if let Some(mark) = marks.first() {
+            if let Some(mark) = marks.links.first() {
                 link = *mark;
+            }
+            for name in &marks.unknown {
+                self.error(line, unknown_emotion_message(name));
+            }
+            if marks.emotions.len() > 1 {
+                self.error(line, "a turn has one emotion: keep only one emotion tag");
+            }
+            if let Some(tag) = marks.emotions.into_iter().next() {
+                emotion = Some(tag);
             }
             paragraphs.retain(|p| !p.is_empty());
         }
@@ -265,6 +342,7 @@ impl Builder {
                 paragraphs,
                 line,
                 link,
+                emotion,
             });
         }
     }

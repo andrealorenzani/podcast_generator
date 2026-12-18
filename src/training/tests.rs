@@ -264,6 +264,12 @@ fn trial_then_full_training_then_choice() {
     assert_eq!(voice.id, set.id);
     assert_eq!(&voice.checkpoint, name);
     voices::verify(&world.data, voice.id).unwrap();
+    // covers: REQ-144, REQ-146
+    // The takes are 14.9 s long, more than a reference clip may be: no clip, so tagged lines
+    // use the default reference; the note is written all the same.
+    let styles = voices::style_set(&world.data, voice.id, &voice);
+    assert!(styles.clips.is_empty());
+    assert!(voice.files.iter().any(|f| f.path == "how-to-load.txt"));
     assert!(load_candidates(&world.data, set.id).is_err());
     // The recordings are still there for a future training.
     assert_eq!(

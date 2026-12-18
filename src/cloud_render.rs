@@ -125,10 +125,30 @@ pub fn build_bundle(manifest: &Manifest, voices: &[ResolvedVoice], folder: &Path
                 index
             }
         };
-        lines.push(json!({
+        let mut entry = json!({
             "key": line.key, "voice": index, "text": line.text,
             "language": manifest.language.model_name(), "seed": line.seed,
-        }));
+        });
+        let voice = voices.iter().find(|v| v.actor_id == line.actor_id);
+        if let Some(emotion) = voice.and_then(|v| v.emotion(line, manifest.language)) {
+            entry["emotion"] = json!(emotion.name);
+            if let Some(reference) = emotion.reference {
+                let name = format!(
+                    "voices/{index}/references/{}/{}.wav",
+                    manifest.language.code(),
+                    emotion.name
+                );
+                let target = folder.join(&name);
+                if let Some(parent) = target.parent() {
+                    create_private_dir(parent)?;
+                }
+                fs::copy(&reference.audio, &target)?;
+                entry["reference"] = json!(name);
+                entry["reference_text"] = json!(reference.text);
+                entry["reference_model"] = json!(reference.model);
+            }
+        }
+        lines.push(entry);
     }
     write_json(
         &folder.join("job.json"),

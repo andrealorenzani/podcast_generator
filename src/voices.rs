@@ -14,13 +14,21 @@ use uuid::Uuid;
 use crate::error::{Error, Result, invalid, refused};
 use crate::store::{
     DataDir, copy_tree, create_private_dir, is_safe_relative, list_files, read_json, sha256_file,
-    write_json,
+    write_atomic, write_json,
 };
 use crate::text::Language;
 
 pub(crate) const META: &str = "voice.json";
 const REFERENCE: &str = "reference.wav";
 const CHECKPOINT: &str = "checkpoint";
+/// One reference clip per language and emotional style (0.6.1).
+const REFERENCES: &str = "references";
+const REFERENCES_FILE: &str = "references.json";
+const HOW_TO_LOAD: &str = "how-to-load.txt";
+/// Reference clips are chosen between these lengths, the nearest to the target.
+const CLIP_MIN_SECONDS: f64 = 3.0;
+const CLIP_MAX_SECONDS: f64 = 10.0;
+const CLIP_TARGET_SECONDS: f64 = 6.0;
 /// Limits of an imported file.
 const MAX_IMPORT_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 const MAX_IMPORT_FILES: usize = 500;
@@ -59,6 +67,8 @@ pub fn check_consent(owner: bool, consent: Option<&Consent>) -> Result<()> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileSum {
     pub path: String,
+    #[serde(default)]
+    pub size: u64,
     pub sha256: String,
 }
 
@@ -149,6 +159,175 @@ pub fn verify(data: &DataDir, id: Uuid) -> Result<VoiceMeta> {
     Ok(meta)
 }
 
+/// A take that could become the reference clip of a style.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    pub language: Language,
+    pub style: String,
+    /// The audio to copy: the cleaned copy when there is one.
+    pub source: PathBuf,
+    pub text: String,
+    pub seconds: f64,
+    /// File name of the take, for the record.
+    pub take: String,
+}
+
+/// What `references.json` says about one clip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClipInfo {
+    pub language: Language,
+    pub style: String,
+    /// Path inside the voice folder.
+    pub file: String,
+    pub text: String,
+    pub seconds: f64,
+    pub take: String,
+}
+
+/// The reference clip of each language and style: a take with its text, 3 to 10 seconds
+/// long, the closest to 6 seconds; the earlier one when two are equally close.
+pub fn choose_references(candidates: &[Candidate]) -> Vec<&Candidate> {
+    let mut best: Vec<&Candidate> = Vec::new();
+    for item in candidates {
+        let fits = (CLIP_MIN_SECONDS..=CLIP_MAX_SECONDS).contains(&item.seconds)
+            && !item.text.trim().is_empty();
+        if !fits {
+            continue;
+        }
+        let distance = |c: &Candidate| (c.seconds - CLIP_TARGET_SECONDS).abs();
+        match best
+            .iter_mut()
+            .find(|c| c.language == item.language && c.style == item.style)
+        {
+            Some(current) => {
+                if distance(item) < distance(current) {
+                    *current = item;
+                }
+            }
+            None => best.push(item),
+        }
+    }
+    best
+}
+
+/// Where the reference clip of a language and style lives, inside the voice folder.
+fn clip_path(language: Language, style: &str) -> String {
+    format!("{REFERENCES}/{}/{style}.wav", language.code())
+}
+
+/// Copies the chosen clips into `staging` and writes `references.json`.
+fn write_references(staging: &Path, candidates: &[Candidate]) -> Result<()> {
+    let mut infos = Vec::new();
+    for item in choose_references(candidates) {
+        let file = clip_path(item.language, &item.style);
+        // The style comes from the script file, so it is checked before it names a file.
+        if !is_safe_relative(&file) {
+            continue;
+        }
+        let target = staging.join(&file);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(&item.source, &target)?;
+        infos.push(ClipInfo {
+            language: item.language,
+            style: item.style.clone(),
+            file,
+            text: item.text.clone(),
+            seconds: item.seconds,
+            take: item.take.clone(),
+        });
+    }
+    if !infos.is_empty() {
+        write_json(&staging.join(REFERENCES_FILE), &infos)?;
+    }
+    Ok(())
+}
+
+/// The plain text note that goes with the folder.
+fn how_to_load(meta: &VoiceMeta) -> String {
+    let runtime: String = meta
+        .runtime
+        .iter()
+        .map(|(name, version)| format!("  {name} {version}\n"))
+        .collect();
+    format!(
+        "Voice '{name}' (private)\n\n\
+         This folder is a trained voice. It does not need the app that made it.\n\
+         Keep it private: the voice belongs to the person who recorded it, and using it\n\
+         needs their consent.\n\n\
+         Base model: {model}\nBase model revision: {revision}\n\
+         Speaker name in the checkpoint: {speaker}\nCheckpoint chosen: {checkpoint}\n\
+         Software versions that made it:\n{runtime}\n\
+         Files:\n\
+         \x20 checkpoint/            the model files (Qwen3-TTS custom voice)\n\
+         \x20 reference.wav          the default reference clip; its text is reference_text in voice.json\n\
+         \x20 references/<lang>/     one reference clip per language and emotional style\n\
+         \x20 references.json        the text, length and source take of each clip\n\
+         \x20 voice.json             settings and the SHA-256 of every file\n\n\
+         To load it with the qwen-tts package of the version above:\n\
+         \x20 model = Qwen3TTSModel.from_pretrained(\"checkpoint\")\n\
+         \x20 model.generate_custom_voice(text=..., speaker=\"{speaker}\", language=\"Italian\")\n\
+         To check the files, compare the SHA-256 of each file with voice.json.\n",
+        name = meta.name,
+        model = meta.base_model,
+        revision = meta.base_revision,
+        speaker = meta.speaker,
+        checkpoint = meta.checkpoint,
+    )
+}
+
+/// The reference clips of a voice for the engine; empty for voices made before 0.6.1.
+#[derive(Debug, Clone, Default)]
+pub struct StyleSet {
+    /// The base model that clones the reference.
+    pub model: String,
+    pub clips: Vec<(ClipInfo, PathBuf)>,
+}
+
+impl StyleSet {
+    pub fn find(&self, language: Language, style: &str) -> Option<&(ClipInfo, PathBuf)> {
+        self.clips
+            .iter()
+            .find(|(info, _)| info.language == language && info.style == style)
+    }
+}
+
+pub fn style_set(data: &DataDir, id: Uuid, meta: &VoiceMeta) -> StyleSet {
+    let folder = data.voice(id);
+    let infos: Vec<ClipInfo> = read_json(&folder.join(REFERENCES_FILE)).unwrap_or_default();
+    StyleSet {
+        model: meta.base_model.clone(),
+        clips: infos
+            .into_iter()
+            .filter(|info| is_safe_relative(&info.file))
+            .map(|info| {
+                let path = folder.join(&info.file);
+                (info, path)
+            })
+            .collect(),
+    }
+}
+
+/// Folder 0700 and files 0600, so that only the owner reads the voice. Does nothing
+/// outside Unix.
+fn make_private(folder: &Path) -> Result<()> {
+    for path in list_files(folder)? {
+        crate::store::set_mode(&folder.join(path), 0o600)?;
+    }
+    fn dirs(folder: &Path) -> Result<()> {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                dirs(&entry.path())?;
+            }
+        }
+        crate::store::set_mode(folder, 0o700)?;
+        Ok(())
+    }
+    dirs(folder)
+}
+
 /// Moves a complete staging folder into place, replacing an older version of the voice.
 fn put_in_place(data: &DataDir, staging: &Path, id: Uuid) -> Result<()> {
     let target = data.voice(id);
@@ -165,25 +344,31 @@ fn put_in_place(data: &DataDir, staging: &Path, id: Uuid) -> Result<()> {
 /// Creates the folder of a new voice from a downloaded checkpoint.
 pub fn install(
     data: &DataDir,
+    meta: VoiceMeta,
+    checkpoint: &Path,
+    reference: &Path,
+) -> Result<VoiceMeta> {
+    install_with_references(data, meta, checkpoint, reference, &[])
+}
+
+/// Like [`install`], with the takes that may become the reference clips of the styles.
+pub fn install_with_references(
+    data: &DataDir,
     mut meta: VoiceMeta,
     checkpoint: &Path,
     reference: &Path,
+    candidates: &[Candidate],
 ) -> Result<VoiceMeta> {
     check_consent(meta.owner, meta.consent.as_ref())?;
     let staging = data.voices().join(format!(".new-{}", Uuid::new_v4()));
     let result = (|| -> Result<VoiceMeta> {
         copy_tree(checkpoint, &staging.join(CHECKPOINT))?;
         fs::copy(reference, staging.join(REFERENCE))?;
-        meta.files = list_files(&staging)?
-            .into_iter()
-            .map(|path| {
-                Ok(FileSum {
-                    sha256: sha256_file(&staging.join(&path))?,
-                    path,
-                })
-            })
-            .collect::<Result<_>>()?;
+        write_references(&staging, candidates)?;
+        write_atomic(&staging.join(HOW_TO_LOAD), how_to_load(&meta).as_bytes())?;
+        meta.files = file_sums(&staging)?;
         write_json(&staging.join(META), &meta)?;
+        make_private(&staging)?;
         put_in_place(data, &staging, meta.id)?;
         Ok(meta)
     })();
@@ -191,6 +376,21 @@ pub fn install(
         let _ = fs::remove_dir_all(&staging);
     }
     result
+}
+
+/// Every file of the folder with its size and SHA-256.
+fn file_sums(folder: &Path) -> Result<Vec<FileSum>> {
+    list_files(folder)?
+        .into_iter()
+        .map(|path| {
+            let full = folder.join(&path);
+            Ok(FileSum {
+                size: fs::metadata(&full)?.len(),
+                sha256: sha256_file(&full)?,
+                path,
+            })
+        })
+        .collect()
 }
 
 /// Writes the voice as one tar file into `folder`; returns the file.
@@ -247,8 +447,12 @@ fn unpack(archive: &Path, staging: &Path) -> Result<()> {
         let name = name.trim_end_matches('/');
         let expected = name == META
             || name == REFERENCE
+            || name == REFERENCES_FILE
+            || name == HOW_TO_LOAD
             || name == CHECKPOINT
-            || name.starts_with("checkpoint/");
+            || name == REFERENCES
+            || name.starts_with("checkpoint/")
+            || name.starts_with("references/");
         if !is_safe_relative(name) || !expected {
             return Err(bad("unexpected file path"));
         }
@@ -302,6 +506,7 @@ pub fn import(data: &DataDir, archive: &Path, consent: Option<Consent>) -> Resul
             )));
         }
         write_json(&staging.join(META), &meta)?;
+        make_private(&staging)?;
         put_in_place(data, &staging, meta.id)?;
         Ok(meta)
     })();
@@ -449,5 +654,179 @@ mod tests {
         // Installing again replaces the voice.
         install(&data, meta, &checkpoint, &reference).unwrap();
         assert_eq!(list(&data).unwrap().len(), 2);
+    }
+
+    fn candidate(language: Language, style: &str, seconds: f64, take: &str) -> Candidate {
+        Candidate {
+            language,
+            style: style.into(),
+            source: PathBuf::from(format!("{take}.wav")),
+            text: format!("text of {take}"),
+            seconds,
+            take: take.into(),
+        }
+    }
+
+    // covers: REQ-144
+    #[test]
+    fn the_reference_clip_is_the_take_nearest_to_six_seconds() {
+        let list = [
+            candidate(Language::It, "sad", 2.9, "too-short"),
+            candidate(Language::It, "sad", 10.5, "too-long"),
+            candidate(Language::It, "sad", 8.0, "far"),
+            candidate(Language::It, "sad", 5.0, "first-near"),
+            candidate(Language::It, "sad", 7.0, "second-near"),
+            candidate(Language::En, "sad", 9.0, "english"),
+            candidate(Language::It, "angry", 12.0, "none-fits"),
+        ];
+        let chosen: Vec<&str> = choose_references(&list)
+            .iter()
+            .map(|c| c.take.as_str())
+            .collect();
+        // Equal distance: the earlier take. A style with no fitting take has no clip.
+        assert_eq!(chosen, vec!["first-near", "english"]);
+        let mut empty = candidate(Language::It, "tender", 6.0, "no-text");
+        empty.text = " ".into();
+        assert!(choose_references(&[empty]).is_empty());
+    }
+
+    fn install_with_clips(tmp: &Path, data: &DataDir) -> VoiceMeta {
+        let source = tmp.join("source");
+        fs::create_dir_all(source.join("checkpoint")).unwrap();
+        fs::write(source.join("checkpoint/model.safetensors"), b"weights").unwrap();
+        fs::write(source.join("reference.wav"), b"reference").unwrap();
+        fs::write(source.join("take.wav"), b"a cheerful take").unwrap();
+        let mut meta = crate::testkit::sample_voice(data, "Seed");
+        meta.id = Uuid::new_v4();
+        meta.files.clear();
+        let clips = [Candidate {
+            language: Language::It,
+            style: "cheerful".into(),
+            source: source.join("take.wav"),
+            text: "Che bella giornata.".into(),
+            seconds: 6.0,
+            take: "it-cheerful-t1.wav".into(),
+        }];
+        install_with_references(
+            data,
+            meta,
+            &source.join("checkpoint"),
+            &source.join("reference.wav"),
+            &clips,
+        )
+        .unwrap()
+    }
+
+    // covers: REQ-146, REQ-144
+    #[test]
+    fn the_folder_holds_the_style_clips_and_a_note_to_load_it_elsewhere() {
+        let (tmp, data, _seed) = setup();
+        let meta = install_with_clips(tmp.path(), &data);
+        let folder = data.voice(meta.id);
+        let paths: Vec<&str> = meta.files.iter().map(|f| f.path.as_str()).collect();
+        for expected in [
+            "references/it/cheerful.wav",
+            "references.json",
+            "how-to-load.txt",
+            "reference.wav",
+        ] {
+            assert!(paths.contains(&expected), "{expected}");
+        }
+        assert!(meta.files.iter().all(|f| f.size > 0));
+        let note = fs::read_to_string(folder.join("how-to-load.txt")).unwrap();
+        for needle in [
+            meta.base_model.as_str(),
+            meta.base_revision.as_str(),
+            meta.speaker.as_str(),
+            "qwen-tts 0.1.1",
+            "SHA-256",
+        ] {
+            assert!(note.contains(needle), "{needle}");
+        }
+        let set = style_set(&data, meta.id, &meta);
+        let (info, path) = set.find(Language::It, "cheerful").unwrap();
+        assert_eq!(info.text, "Che bella giornata.");
+        assert!(path.is_file());
+        assert!(set.find(Language::En, "cheerful").is_none());
+        // A voice without clips has an empty set, not an error.
+        let (_tmp2, plain_data, plain) = setup();
+        assert!(style_set(&plain_data, plain.id, &plain).clips.is_empty());
+    }
+
+    // covers: REQ-146
+    #[test]
+    fn export_and_import_carry_the_listed_files_only() {
+        let (tmp, data, _seed) = setup();
+        let meta = install_with_clips(tmp.path(), &data);
+        let disk = tmp.path().join("disk");
+        fs::create_dir(&disk).unwrap();
+        let backup = export(&data, meta.id, &disk).unwrap();
+        remove(&data, meta.id).unwrap();
+        let back = import(&data, &backup, None).unwrap();
+        assert_eq!(back.files.len(), meta.files.len());
+        assert!(
+            data.voice(back.id)
+                .join("references/it/cheerful.wav")
+                .is_file()
+        );
+        // A file the voice does not list is refused, even under an allowed name.
+        remove(&data, meta.id).unwrap();
+        let extra = tmp.path().join("extra.tar");
+        let mut out = tar::Builder::new(fs::File::create(&extra).unwrap());
+        let mut input = tar::Archive::new(fs::File::open(&backup).unwrap());
+        for entry in input.entries().unwrap() {
+            let entry = entry.unwrap();
+            let mut header = entry.header().clone();
+            let name = entry.path().unwrap().into_owned();
+            out.append_data(&mut header, name, entry).unwrap();
+        }
+        let mut header = tar::Header::new_gnu();
+        header.set_size(1);
+        header.set_mode(0o600);
+        out.append_data(&mut header, "references/it/extra.wav", &b"x"[..])
+            .unwrap();
+        out.finish().unwrap();
+        let error = import(&data, &extra, None).unwrap_err().to_string();
+        assert!(error.contains("unexpected files"), "{error}");
+    }
+
+    // covers: REQ-147
+    // Unix only: Windows has no file modes and the step is skipped there (see the README).
+    #[cfg(unix)]
+    #[test]
+    fn the_voice_folder_is_readable_only_by_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let (tmp, data, _seed) = setup();
+        let meta = install_with_clips(tmp.path(), &data);
+        let check = |data: &DataDir, id: Uuid| {
+            let folder = data.voice(id);
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&folder), 0o700);
+            assert_eq!(mode(&folder.join("references/it")), 0o700);
+            for path in list_files(&folder).unwrap() {
+                assert_eq!(mode(&folder.join(&path)), 0o600, "{path}");
+            }
+        };
+        check(&data, meta.id);
+        let disk = tmp.path().join("disk");
+        fs::create_dir(&disk).unwrap();
+        let backup = export(&data, meta.id, &disk).unwrap();
+        remove(&data, meta.id).unwrap();
+        let back = import(&data, &backup, None).unwrap();
+        check(&data, back.id);
+        // A failed install leaves no staged folder.
+        let before = fs::read_dir(data.voices()).unwrap().count();
+        let mut broken = meta.clone();
+        broken.id = Uuid::new_v4();
+        assert!(
+            install(
+                &data,
+                broken,
+                Path::new("/no/such/checkpoint"),
+                Path::new("/no/ref")
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_dir(data.voices()).unwrap().count(), before);
     }
 }

@@ -18,7 +18,7 @@ pub use cloud::{FakeCloud, FakeShells, FakeVastServer, Kinded, RemoteBehaviour, 
 
 use crate::app::{CloudProvider, Parts};
 use crate::audio::Audio;
-use crate::engine::{EngineFactory, Transcriber, TtsEngine, VoiceSpec};
+use crate::engine::{Emotion, EngineFactory, Transcriber, TtsEngine, VoiceSpec};
 use crate::error::{Result, failed, invalid};
 use crate::jobs::Monitor;
 use crate::python_env::{Downloader, UvRelease};
@@ -180,6 +180,7 @@ struct EngineLog {
     rendered: Vec<String>,
     seeds: Vec<u64>,
     voices: Vec<VoiceSpec>,
+    emotions: Vec<Option<Emotion>>,
 }
 
 /// Speech engines that produce tones as long as the text is.
@@ -234,6 +235,10 @@ impl FakeEngines {
     pub fn seeds(&self) -> Vec<u64> {
         locked(&self.log).seeds.clone()
     }
+    /// The emotion each rendered line was asked for, in order.
+    pub fn emotions(&self) -> Vec<Option<Emotion>> {
+        locked(&self.log).emotions.clone()
+    }
     pub fn voices(&self) -> Vec<VoiceSpec> {
         locked(&self.log).voices.clone()
     }
@@ -265,7 +270,13 @@ struct FakeEngine {
 }
 
 impl TtsEngine for FakeEngine {
-    fn render(&mut self, text: &str, _language: Language, seed: u64) -> Result<Audio> {
+    fn render(
+        &mut self,
+        text: &str,
+        _language: Language,
+        seed: u64,
+        emotion: Option<&Emotion>,
+    ) -> Result<Audio> {
         let mut log = locked(&self.log);
         if self.fail_after.is_some_and(|n| log.rendered.len() >= n) {
             return Err(failed("the engine crashed"));
@@ -273,6 +284,7 @@ impl TtsEngine for FakeEngine {
         let silent = log.seeds.len() < self.silent_first;
         log.rendered.push(text.to_string());
         log.seeds.push(seed);
+        log.emotions.push(emotion.cloned());
         let seconds = (text.chars().count() as f64 / 14.0).max(0.6);
         Ok(speech(seconds, if silent { 0.0 } else { 0.3 }, 24_000))
     }

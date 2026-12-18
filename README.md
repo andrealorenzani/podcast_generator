@@ -1,8 +1,8 @@
 # Voice Podcast
 
-![version](https://img.shields.io/badge/version-0.6.0-blue)
+![version](https://img.shields.io/badge/version-0.6.1-blue)
 ![build](https://github.com/andrealorenzani/podcast_generator/actions/workflows/build.yml/badge.svg)
-![coverage](https://img.shields.io/badge/coverage-91.9%25-green)
+![coverage](https://img.shields.io/badge/coverage-92.1%25-green)
 ![rust](https://img.shields.io/badge/rust-1.100%2B-orange)
 ![licence](https://img.shields.io/badge/licence-GPL--3.0-blue)
 ![eframe](https://img.shields.io/badge/eframe-0.38.0-blue)
@@ -10,6 +10,16 @@
 ![rubato](https://img.shields.io/badge/rubato-5.1.1-blue)
 ![reqwest](https://img.shields.io/badge/reqwest-0.13.5-blue)
 ![keyring-core](https://img.shields.io/badge/keyring--core-1.0.0-blue)
+
+## Table of contents
+
+- [What it is](#what-it-is)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Latest changes](#latest-changes)
+- [Known limitations](#known-limitations)
+- [Documentation](#documentation)
+- [Licence](#licence)
 
 ## What it is
 
@@ -75,6 +85,17 @@ menu) and `--help` for all of them.
   to the sentences of the script.
 - Overlapping turns and interruptions are written in the script with an `[overlap]` or
   `[interrupt]` mark at the start of a turn (in XML: `overlap="yes"` or `interrupt="yes"`).
+- An emotion tag in square brackets sets the emotional style of a turn, for example
+  `Beatrice: [cheerful] Good morning.`; there are eleven tags (`[neutral]`, `[cheerful]`,
+  `[serious]`, `[sad]`, `[angry]`, `[surprised]`, `[tender]`, `[questioning]`, `[excited]`,
+  `[whispered]`, `[laughing]`). For a voice described in words, without a trained model, a tag
+  does not yet change the audio.
+- The script formats (plain text, YAML and XML), the marks, the emotion tags and the errors the
+  editor reports are explained in the [script guide](docs/script-guide.md), which also has a prompt
+  for writing a script with a text-generation tool. The steps of a voice training and the material
+  to record are explained in the [training guide](docs/training-guide.md).
+- A trained voice is kept in its own folder, `voice-podcast/voices/<voice id>/`, which is readable
+  only by you on Linux and can be used outside the app. The folder is not encrypted.
 - The recording script is shown as one markdown document, with a `#` heading per emotional
   style; a button opens it in a markdown application.
 - Cloud rendering and training need an account and an API key with one of the providers:
@@ -89,12 +110,9 @@ menu) and `--help` for all of them.
 
 ## Latest changes
 
+- **0.6.1** — the script takes emotion tags (`[cheerful]`, `[sad]` and nine more) on each turn; a table of contents, a script guide and a training guide are added to the documentation; a trained voice is kept in a folder that can be used outside the app and is readable only by its owner.
 - **0.6.0** — every take is cleaned before training with filters only (no machine-learning model), and the take as recorded is kept beside the cleaned copy; a Settings switch turns the cleaning off; silent takes are rejected, and clipped or too-quiet takes are reported; the provider lists load in the background when Train a voice model is clicked, refresh on every Send to a provider, and each provider shows its own error.
 - **0.5.0** — training data is kept per voice in a training-data folder and training can be resumed after the app was closed; the recording step is redesigned (one sentence at a time, progress bars, a level meter, a histogram, and a collapsed "Record externally" section); the microphone list shows input devices only; voices can be renamed and deleted; the provider form has dropdowns with defaults; Check costs shows the cost and the forecast time; Save text, with the text rewritten when the format changes. Back up the `voice-podcast/` folder before the first start of 0.5.0, because takes move once to the new folder.
-- **0.4.0** — the program has its own native window instead of a web page, with no local server
-  and no browser; GPU.ai, Packet.ai and RunPod join Vast.ai as cloud providers; the recording script
-  can be opened as a markdown document; the Linux desktop entry, and the macOS and Windows builds
-  made by CI (unsigned, not tested).
 
 Older changes: [changelog](docs/changelog.md) and the release notes in [releases](releases/).
 
@@ -115,12 +133,19 @@ Older changes: [changelog](docs/changelog.md) and the release notes in [releases
 - Audio previews open in the system player.
 - Sleep blocking during a render or a download works on Linux only; on macOS and Windows it does not run.
 - Only Italian and English are supported.
+- An emotion tag does not yet change the audio of a voice described in words (no trained model), because that voice is rendered as a copy of its preview clip. Trained voices use the tags; how clearly they show the emotion is judged by listening.
+- Voices trained before 0.6.1 have no per-style reference clips, so their emotion tags use the default voice.
+- The memory use of a trained voice next to its checkpoint, and the cloning from clips of 3 to 10 seconds, are not yet verified on the live system.
+- The remote render path has not been run on a real machine.
+- The trained voice folder is not encrypted; it is readable only by its owner on Linux.
 
 ## Documentation
 
 - [Business](docs/business.md): purpose, users and requirements.
 - [Architecture](docs/architecture.md): design, security, quality and dependencies.
 - [Code](docs/code.md): building, testing and conventions; [modules](docs/code-modules.md).
+- [Script guide](docs/script-guide.md): writing a script, emotion tags and errors.
+- [Training guide](docs/training-guide.md): training material and the eight training steps.
 - [Changelog](docs/changelog.md) and [roadmap](docs/roadmap.md).
 
 ## Licence

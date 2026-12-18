@@ -103,7 +103,7 @@ Python side (files embedded in the binary with `rust-embed`, written into the da
   training-data/<voice name>/          (0.5.0; replaces recordings/<voice-id>/ after a one-time move) set.json (voice identifier, name)
   training-data/<voice name>/<lang>/   48 kHz WAV takes (streamed, header repaired after a crash), takes.json
   training-data/<voice name>/<lang>/imports/  imported files as <uuid>.wav or .mp3, their 48 kHz masters and cut clips
-  voices/<voice-id>/                   checkpoint/, reference.wav, voice.json (settings, versions, consent, checksums), script.md
+  voices/<voice-id>/                   checkpoint/, reference.wav, references/<lang>/<style>.wav and references.json (0.6.1), voice.json (settings, versions, consent, checksums, files), how-to-load.txt (0.6.1), script.md
   episodes/<episode-id>/               episode.json, text file, clips/, out/ (WAV, MP3, notes)
   jobs/<job-id>.json                   job state (kind, provider, instance ID, label, deadlines, amounts)
   logs/                                no text of episodes, no keys

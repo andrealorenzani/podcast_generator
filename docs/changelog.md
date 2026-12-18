@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.1 — 2026-12-17 23:40 +0000
+
+### Added
+- Business scope: a table of contents in the README and a script guide linked from Usage; an emotion tag in square brackets for a turn in the script, with an example prompt for a text-generation tool to write scripts; a trained voice folder that is portable outside the app and readable only by the owner; a training material guide explaining each training step (REQ-141 to REQ-148).
+- Code: a turn may carry one of the eleven emotion tags (`[neutral]` to `[laughing]`, or `emotion="..."` in XML); a tagged turn is rendered in its style for an actor with a trained voice, and an untagged turn as before (REQ-143, REQ-144). For a voice described in words, with no trained model, a tag does not yet change the audio, because that voice is rendered as a copy of its preview clip (known limitation, roadmap).
+- Code: a trained voice keeps one reference clip per language and emotional style (`references/<lang>/<style>.wav`, `references.json`), picked from the usable takes of 3 to 10 seconds closest to 6 seconds; its folder gets `how-to-load.txt`, owner-only modes (folder 0700, files 0600) and a SHA-256 per file in `voice.json` (REQ-146, REQ-147).
+- Code: the README gets a table of contents and a link to the script guide from Usage; `docs/script-guide.md` and `docs/training-guide.md` are written, and tests read their examples and chapters (REQ-141, REQ-142, REQ-148).
+- Architecture: the voice folder design (self-contained, `voice.json` with SHA-256 per file, owner-only modes, no encryption yet) and per-style reference clips that make emotion tags, in a new `docs/architecture-voice-folder.md`.
+
+### Changed
+- Business scope: changing the text format rewrites the text automatically into the new format, keeping the same turns and marks (REQ-134).
+
 ## 0.6.0 — 2026-12-11 23:45 +0000
 
 ### Added

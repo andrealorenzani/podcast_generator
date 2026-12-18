@@ -14,6 +14,13 @@ fn mark(link: Link) -> &'static str {
     }
 }
 
+/// The emotion tag as it starts a turn in plain text and YAML.
+fn tag(turn: &Turn) -> String {
+    turn.emotion
+        .as_ref()
+        .map_or(String::new(), |e| format!("[{e}] "))
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -30,7 +37,7 @@ pub fn render(turns: &[Turn], format: Format) -> String {
                 if i > 0 {
                     out.push('\n');
                 }
-                out.push_str(&format!("{}: {}", turn.actor, mark(turn.link)));
+                out.push_str(&format!("{}: {}{}", turn.actor, mark(turn.link), tag(turn)));
                 out.push_str(&turn.paragraphs.join("\n\n"));
                 out.push('\n');
             }
@@ -44,7 +51,7 @@ pub fn render(turns: &[Turn], format: Format) -> String {
                     if line.is_empty() {
                         out.push('\n');
                     } else if i == 0 {
-                        out.push_str(&format!("        {}{line}\n", mark(turn.link)));
+                        out.push_str(&format!("        {}{}{line}\n", mark(turn.link), tag(turn)));
                     } else {
                         out.push_str(&format!("        {line}\n"));
                     }
@@ -59,7 +66,11 @@ pub fn render(turns: &[Turn], format: Format) -> String {
                     Link::Overlap => " overlap=\"yes\"",
                     Link::Interrupt => " interrupt=\"yes\"",
                 };
-                out.push_str(&format!("    <{}{attribute}>\n", turn.actor));
+                let emotion = turn
+                    .emotion
+                    .as_ref()
+                    .map_or(String::new(), |e| format!(" emotion=\"{e}\""));
+                out.push_str(&format!("    <{}{attribute}{emotion}>\n", turn.actor));
                 for (i, paragraph) in turn.paragraphs.iter().enumerate() {
                     if i > 0 {
                         out.push('\n');

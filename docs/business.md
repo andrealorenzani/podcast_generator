@@ -43,6 +43,8 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 - REQ-008 (implemented): The app works only with Italian and English: scripts, text normalisation and pronunciation lists exist for these two languages.
 - REQ-107 (implemented): Every function the owner has in the app stays available in the native window: the settings, the main window, the popups, the recording, training, cloud and encoding screens, with the same texts, progress and warnings. Changing the user interface drops no function.
 - REQ-120 (implemented): The launcher. On Linux the app writes its own desktop entry (pointing at the running program) when it is missing or changed, so the program appears in the application menu. The release files include a macOS application bundle and a Windows build with a shortcut, both made by CI, unsigned and not tested by the owner. No installer is offered in 0.4.0 (a per-user installer is later work, see the roadmap).
+- REQ-141 (implemented): The README starts with a table of contents of all its chapters, placed just after the badges; each entry links to its chapter.
+- REQ-142 (implemented): The README's Usage chapter links to the script guide (`docs/script-guide.md`), which gives every detail needed to write a script: the three text formats with examples, actor names, overlap, interruption and emotion marks, the YAML layout, the list of emotion tags, and each error the app reports with its fix.
 
 ## Key decisions
 
@@ -63,6 +65,7 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 - **Version 0.4.0 (implemented, tested with fakes only; owner's request):** (a) the user interface is native Rust, not a web page (REQ-001, REQ-107); (b) GPU.ai, Packet.ai and RunPod join Vast.ai as providers, under the same cost-safety rules: selectable offers, costs shown before renting, destruction as soon as the result is downloaded, catch-up after a restart, keys kept secret (REQ-108..115); (c) a git-ignored comparison of the GPU providers (REQ-116); (d) the recording script shown as one markdown document, with a `#` heading per tone, openable in a markdown application (REQ-117..119). Answer to the owner's question on (d): possible in one document, no need to divide the sentences into several files; see [business-voices.md](business-voices.md).
 - **Version 0.6.0 (implemented, tests with fakes only; owner's request):** (a) every training take is cleaned and levelled with filters only, no machine-learning model, the raw take kept beside it (REQ-135..137); (b) the offers of the providers with a key are searched in the background when Train a voice model is clicked and renewed at each Send to a provider, which lists only the providers with a coded integration (REQ-138..140).
 - **0.6.0 readings of the requirements, accepted:** the cleaned copy is used whenever it exists; a silent take is rejected, a clipped or too-quiet take is reported and used; the cleaning queue is in memory, so unfinished cleaning is not resumed after the app closes (older takes are cleaned only on request); HTTP 429 from a provider is waited for up to 30 seconds, then fails; an offer list is reused only for the same filter and under 10 minutes (D82..D85, business-voices.md and business-cloud.md).
+- **Version 0.6.1 (implemented, tests with fakes and the guide tests; owner's request):** (a) a table of contents in the README and a script guide linked from Usage (REQ-141, REQ-142); (b) an emotion tag for each emotional style, usable in the script in the three formats (REQ-143..145); (c) the trained model kept in a portable voice folder, readable only by the owner (REQ-146, REQ-147); (d) a guide to making good training material and to each training step (REQ-148).
 
 ## Out of scope
 
@@ -103,10 +106,12 @@ Acceptance that tests cannot check: the voice sounds like the owner and natural 
 - 0.4.0: the GPU providers GPU.ai, Packet.ai and RunPod are verified by fake-server tests only until the owner approves live checks; their documented behaviour (timer, destruction, cost reading) may differ from Vast.ai (REQ-112). Packet.ai has no destroy timer and no cost reading documented: a machine bills until the owner destroys it if the laptop is off. GPU.ai has one deadline per rental: an unfinished job bills to the end of its window (REQ-111). RunPod's exit termination and SSH path are unverified live. The owner is warned before each rental.
 - 0.5.0: the new recording screens, the microphone list (REQ-123, depends on the operating system's reporting) and the Check costs forecast (REQ-131, an estimate; the forecast time may differ from the real time) are to be checked by the owner on his laptop and against a real rental.
 - 0.6.0: the cleaning queue is in memory; cleaning not finished when the app closes is not resumed, and older takes are cleaned only on request, with no request control yet in the recording step (business-voices.md, Known limits). Offer searches are read-only and depend on the providers' answers (REQ-139).
+- 0.6.1: how audible an emotion tag is depends on the voice model and is judged by listening (business-editor.md, R30).
 - 0.4.0: the Linux launcher is the only launcher; macOS and Windows builds are made by CI, unsigned and not tested by the owner, with no installer (REQ-120).
 
 ## Sub-documents
 
 - [business-voices.md](business-voices.md): recording, recordings made outside the app, training, saved voices, consent, requirements.
 - [business-cloud.md](business-cloud.md): cost safety, rented machines, download and waiting time of results, leftover check, cloud rendering.
-- [business-editor.md](business-editor.md): main window, text formats, overlaps and interruptions, actors, rendering, disclosure.
+- [business-editor.md](business-editor.md): main window, text formats, overlaps and interruptions, emotion tags, actors, rendering, disclosure.
+- User guides, written from REQ-142, REQ-145 and REQ-148: [script-guide.md](script-guide.md) (writing a script, with an example prompt for a text-generation tool) and [training-guide.md](training-guide.md) (making training material, and what happens at each training step).

@@ -11,7 +11,8 @@
 - docs/code-modules.md § Layers — L3-9 (7 lines)
 - docs/code-modules.md § Modules — L10-35 (26 lines)
 - docs/code-modules.md § Main patterns — L36-127 (92 lines)
-- docs/code-modules.md § No server — L128-133 (6 lines)
+- docs/code-modules.md § Emotion tags and the voice folder (0.6.1) — L128-135 (8 lines)
+- docs/code-modules.md § No server — L136-141 (6 lines)
 
 ## Module map (src/)
 
@@ -216,3 +217,12 @@ SPDX header; errors via error::{invalid, refused, failed}; messages tell the own
 - REQ-139: app::offers::tests (stale_result_dropped, renewal_keeps_last_list_updating, two_searches_are_spaced), app::offers_tests (send_renews_and_keeps_quote_valid, vanished_offer_gives_gone_message), providers::tests::rate_limit_honours_retry_after_capped, ui::tests::dropdown_shows_updating_marker
 - REQ-140: app::offers_tests (failing_provider_shows_own_error_others_listed, no_key_no_search), ui::tests::failed_provider_line_others_listed
 - Debt 0.6.0: filter constants never heard on real voices (R28, owner listens); the cleaning speed/memory is not measured (R-S49); the verdict is one of five (a take both clipped and too quiet shows the first); the UI does not show a progress/stop for Clean jobs beyond the job card; "Send to Vast.ai" label in the encoding popup stays (D80); selected takes use the copy whenever it exists, even if the switch is turned off later; no full-suite run yet (specific runs only: audio::, recording::, training::, settings::, app::, ui::tests, providers::, vast::, rental::, cloud_render::, choices::, cost::, jobs::, imports::, fmt, clippy clean).
+
+## 0.6.1 requirement -> test map, notes and debt
+
+- REQ-143: text::tests (an_emotion_tag_is_read_in_the_three_formats, an_unknown_or_doubled_emotion_tag_is_an_error). REQ-134: text::tests::rewriting_the_format_keeps_the_emotion_tags.
+- REQ-144: generation::tests::a_tagged_line_gets_its_style_clip_and_untagged_keys_do_not_change, voices::tests::the_reference_clip_is_the_take_nearest_to_six_seconds, cloud_render::tests::tagged_lines_carry_..., training::tests (choose: no clip for 14.9 s takes).
+- REQ-146: voices::tests (the_folder_holds_the_style_clips_and_a_note..., export_and_import_carry_the_listed_files_only). REQ-147: voices::tests::the_voice_folder_is_readable_only_by_the_owner (unix only).
+- REQ-141, 142, 148: tests/guides.rs (README TOC first chapter + anchors, Usage link, script guide needles, training guide `## Step 1..8` and the word "estimate"). REQ-145, 142: text::tests::the_script_guide_examples_... (blocks opened by ```example parse with no diagnostics, every `[tag]` is in the guide).
+- Code: text/mod.rs (Leading, take_marks, emotion_tag(s)), text/xml.rs (emotion attr), render.rs (tag), voices.rs (Candidate, choose_references, install_with_references, StyleSet, make_private, how_to_load, FileSum.size), engine.rs (Emotion, StyleReference; render has a 4th argument), generation.rs (ResolvedVoice.styles, .emotion()), speech.py (styled(), speak(style=)), remote/render.py.
+- Deviations/debt: description actors are resolved as cloned voices from their preview clip, so a tag changes nothing for them (the design instruction is applied only when the Design voice is loaded directly); trained-voice tags load the base model lazily next to the checkpoint (memory use not measured, [verify live, owner]); voices made before 0.6.1 have no clips (default reference). Windows: modes skipped.

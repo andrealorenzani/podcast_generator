@@ -72,18 +72,52 @@ class Voice:
             attn_implementation="sdpa",
         )
         self.prompt = None
+        self.base = None
+        self.styles = {}
         if self.kind == "cloned":
             self.prompt = self.model.create_voice_clone_prompt(
                 ref_audio=request["reference"], ref_text=request["reference_text"]
             )
 
-    def speak(self, text, language, seed, out):
-        """Generates one sentence into the WAV file `out`."""
+    def styled(self, style):
+        """The base model and prompt that imitate the reference clip of a style, or None.
+        `style` is a render request or a line of a job: "reference" is the clip of the
+        emotional style of the line (REQ-144). Loaded once per clip."""
+        if not style or not style.get("reference"):
+            return None
+        key = style["reference"]
+        if key not in self.styles:
+            import torch
+            from qwen_tts import Qwen3TTSModel
+
+            if self.base is None:
+                cuda = torch.cuda.is_available()
+                self.base = Qwen3TTSModel.from_pretrained(
+                    fetch(style["reference_model"]),
+                    device_map="cuda:0" if cuda else "cpu",
+                    dtype=torch.bfloat16 if cuda else torch.float32,
+                    attn_implementation="sdpa",
+                )
+            self.styles[key] = self.base.create_voice_clone_prompt(
+                ref_audio=key, ref_text=style["reference_text"]
+            )
+        return self.base, self.styles[key]
+
+    def speak(self, text, language, seed, out, style=None):
+        """Generates one sentence into the WAV file `out`. `style` may carry the
+        "emotion" of the line and the clip that shows it."""
         import soundfile
         import torch
 
         torch.manual_seed(seed % (2**63))
-        if self.kind == "trained":
+        emotion = (style or {}).get("emotion")
+        clip = self.styled(style) if self.kind == "trained" else None
+        if clip is not None:
+            base, prompt = clip
+            waves, rate = base.generate_voice_clone(
+                text=text, language=language, voice_clone_prompt=prompt
+            )
+        elif self.kind == "trained":
             waves, rate = self.model.generate_custom_voice(
                 text=text, speaker=self.speaker, language=language
             )
@@ -92,7 +126,8 @@ class Voice:
                 text=text, language=language, voice_clone_prompt=self.prompt
             )
         else:
+            instruct = f"{self.description}, {emotion}" if emotion else self.description
             waves, rate = self.model.generate_voice_design(
-                text=text, instruct=self.description, language=language
+                text=text, instruct=instruct, language=language
             )
         soundfile.write(out, waves[0], rate, subtype="PCM_16")

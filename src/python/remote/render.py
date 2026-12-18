@@ -19,7 +19,13 @@ def render(settings):
         status.report(stage=f"loading voice {index + 1}", progress=done / max(1, len(lines)))
         voice = speech.Voice(request)
         for line in (item for item in lines if item["voice"] == index):
-            voice.speak(line["text"], line["language"], line["seed"], f"out/clips/{line['key']}.wav")
+            voice.speak(
+                line["text"],
+                line["language"],
+                line["seed"],
+                f"out/clips/{line['key']}.wav",
+                style=line,
+            )
             done += 1
             status.report(stage=f"speaking ({done} of {len(lines)})", progress=done / len(lines))
         del voice

@@ -169,7 +169,7 @@ impl App {
             .load(&VoiceSpec::Design {
                 description: description.to_string(),
             })?
-            .render(text, language, 1)?;
+            .render(text, language, 1, None)?;
         let (wav, transcript) = self.reference_files(actor);
         create_private_dir(&self.data.actor(actor))?;
         write_wav(&wav, &audio, 16)?;
@@ -202,6 +202,7 @@ impl App {
             if out.iter().any(|v| v.actor_id == actor.id) {
                 continue;
             }
+            let mut styles = None;
             let (spec, fingerprint) = match &actor.voice {
                 Voice::Model { voice_id } => {
                     let meta = crate::voices::verify(&self.data, *voice_id)?;
@@ -209,6 +210,7 @@ impl App {
                         model_dir: crate::voices::model_dir(&self.data, *voice_id),
                         speaker: meta.speaker.clone(),
                     };
+                    styles = Some(crate::voices::style_set(&self.data, *voice_id, &meta));
                     (spec, meta.fingerprint())
                 }
                 Voice::Description {
@@ -245,6 +247,7 @@ impl App {
                 name: actor.name.clone(),
                 fingerprint,
                 spec,
+                styles,
             });
         }
         Ok(out)
@@ -270,6 +273,7 @@ impl App {
                     pick(&PREVIEW_TEXT, language),
                     language,
                     1,
+                    None,
                 )?;
                 write_wav(&app.preview_file(id), &audio, 16)?;
                 Ok("The preview is ready.".into())
@@ -335,7 +339,7 @@ impl App {
                 for (i, sentence) in SPEED_TEXT.iter().enumerate() {
                     job.check_cancelled()?;
                     job.progress(0.2 + 0.25 * i as f32, "speaking");
-                    audio_seconds += engine.render(sentence, Language::En, 1)?.seconds();
+                    audio_seconds += engine.render(sentence, Language::En, 1, None)?.seconds();
                 }
                 if audio_seconds <= 0.0 {
                     return Err(failed("the engine produced no sound"));

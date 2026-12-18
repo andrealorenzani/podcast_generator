@@ -58,6 +58,8 @@ Training questions: before any rental the popup asks the owner every choice the 
 
 Catch-up (training and cloud rendering): the state of a training job or a cloud render is saved on disk. If the app is closed, training goes on on the rented machine; at the next start the app reconnects, shows progress and cost, downloads the finished checkpoints after checksum checks, and lists every machine still active. A machine with no running job is flagged as idle and the owner is asked to destroy it. A machine whose results cannot be downloaded is kept, and keeps billing, until the owner retries the download or confirms destroying it, or until the waiting time chosen before the rental ends (REQ-104); from 0.3.0 the run-time limit no longer ends it, because it bounds only an unfinished job. The app warns before either end that unrecovered results will be lost with the machine (REQ-012).
 
+The step-by-step guide for the owner, with what can happen at each step, is [training-guide.md](training-guide.md) (REQ-148).
+
 ## Saved voices
 
 - A saved voice is a folder: model checkpoint, reference clip, settings, model and runtime versions. Versions are pinned, so an update cannot break an old voice.
@@ -65,6 +67,7 @@ Catch-up (training and cloud rendering): the state of a training job or a cloud 
 - A voice can be exported and imported as one file, for backup on the external disk.
 - Voice models are stored only on the owner's disk and in the backups he exports. They leave the laptop only for cloud rendering and, from 0.3.0, as a trained model left on its rented machine until the owner downloads it (REQ-039).
 - A fine-tuned model holds one speaker, so each trained actor has its own model.
+- From 0.6.1 the folder is portable and readable only by the owner (REQ-146, REQ-147).
 
 ## Consent and privacy
 
@@ -108,6 +111,9 @@ Catch-up (training and cloud rendering): the state of a training job or a cloud 
 - REQ-117 (implemented): When a voice is created, all script sentences, Italian and English, are kept as one markdown document saved in the voice's folder: a `#` heading per emotional style (`# <style name>: <what to read and in which tone>`) and the sentences of that style as list items. The document is no longer shown in the recording step; it is offered for download in Record externally (REQ-127).
 - REQ-118 (implemented): The markdown document is downloaded with a button in Record externally (REQ-127), to a place the owner chooses, so that he can record outside the app and import the takes (REQ-099). The 0.4.0 button that opened it in the owner's markdown application is removed in 0.5.0.
 - REQ-119 (implemented): The app reads the markdown document back. Each `#` heading must start with a known style name (REQ-086); each list item is a sentence of that style. Edits made outside the app are used by the recording step, the training labels and import matching (owner's answer Q3: edits made to the script file outside the app count); a sentence under no known style is listed as an error.
+- REQ-146 (implemented): After the owner has downloaded and verified the trained model (REQ-102), the model is saved in the voice's folder (REQ-034) in a form that can be reused outside the app: the model files, the reference clip, the per-style reference clips (references/<lang>/<style>.wav and references.json), the settings, the pinned model and runtime versions, and a plain text note on how to load them. The folder does not depend on the app's own settings or database. The one-file export (Saved voices) holds the same content.
+- REQ-147 (implemented): The voice folder is readable only by the owner (folder 0700, files 0600 on Linux). The model is never written to a log and is never sent to a provider after the download, except for cloud rendering (REQ-039). It is kept until the owner deletes the voice. The data at rest is not encrypted in 0.6.1.
+- REQ-148 (implemented): A training material guide (`docs/training-guide.md`) explains how to make good training material for a new voice, and for each step of the training (the eight steps of Training) what the owner sees, what can go wrong and what to do. Figures in it are marked as estimates.
 - REQ-121 (implemented): Training data folder: every take is saved to disk as soon as it is recorded, in a training-data folder inside the app's data folder (outside any git project, REQ-093), with one subfolder per voice name. If the app closes, the saved takes stay; when the voice is opened again, recording goes on from the first sentence without a take.
 - REQ-122 (implemented): A voice can be renamed in the recording step; its subfolder is renamed with it and its takes are kept. The name rules of REQ-051 apply, and a name already used by another voice is refused. Voice names from earlier versions that break the rules are migrated to them. A voice can be deleted in the same step: its takes are kept as "takes without a voice" and removed only with "Delete takes" after a confirmation (owner's answer Q2).
 - REQ-123 (implemented): The audio input choice lists only the devices that are microphones (inputs); outputs and other devices are not listed. The choice shows the device in use.

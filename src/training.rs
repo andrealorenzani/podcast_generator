@@ -539,7 +539,7 @@ impl TrainingRun<'_> {
             model_dir: self.data.candidates(voice).join(&checkpoint.name),
             speaker: SPEAKER.into(),
         })?;
-        let audio = engine.render(TEST_SENTENCES[0].1, TEST_SENTENCES[0].0, 1)?;
+        let audio = engine.render(TEST_SENTENCES[0].1, TEST_SENTENCES[0].0, 1, None)?;
         if audio.samples.is_empty() {
             return Err(failed("the trained model produced no sound"));
         }
@@ -567,6 +567,26 @@ pub fn sample_path(data: &DataDir, voice: Uuid, checkpoint: &str, index: usize) 
         .and_then(|c| c.samples.get(index))
         .map(|s| data.candidates(voice).join(s))
         .ok_or_else(|| Error::NotFound("no such sample".into()))
+}
+
+/// The usable takes of a recording, as possible reference clips of the emotional styles.
+fn reference_candidates(data: &DataDir, voice: Uuid) -> Vec<voices::Candidate> {
+    let mut out = Vec::new();
+    for language in [Language::It, Language::En] {
+        for take in recording::latest_takes(data, voice, language).unwrap_or_default() {
+            if take.usable() {
+                out.push(voices::Candidate {
+                    language,
+                    style: take.style.clone(),
+                    source: recording::training_path(data, voice, language, &take),
+                    text: take.text.clone(),
+                    seconds: take.seconds,
+                    take: take.file.clone(),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Saves the chosen checkpoint as the voice and deletes the other downloads.
@@ -600,11 +620,12 @@ pub fn choose(data: &DataDir, voice: Uuid, checkpoint: &str, now: u64) -> Result
         created: now,
         files: Vec::new(),
     };
-    let saved = voices::install(
+    let saved = voices::install_with_references(
         data,
         meta,
         &folder.join(checkpoint),
         &folder.join("reference.wav"),
+        &reference_candidates(data, voice),
     )?;
     fs::remove_dir_all(folder)?;
     Ok(saved)

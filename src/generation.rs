@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::audio::check::generation_flags;
 use crate::audio::export::{Clip, assemble, export};
 use crate::audio::{Audio, MODEL_SAMPLE_RATE, read_wav, write_wav};
-use crate::engine::{EngineFactory, TtsEngine, VoiceSpec};
+use crate::engine::{Emotion, EngineFactory, StyleReference, TtsEngine, VoiceSpec};
 use crate::error::{Error, Result, invalid, refused};
 use crate::jobs::Monitor;
 use crate::store::{read_json, sha256_hex, write_json};
@@ -36,6 +36,26 @@ pub struct ResolvedVoice {
     /// Changes when the voice changes.
     pub fingerprint: String,
     pub spec: VoiceSpec,
+    /// The reference clips of the emotional styles; none for a voice that has no clips.
+    pub styles: Option<crate::voices::StyleSet>,
+}
+
+impl ResolvedVoice {
+    /// What the engine needs to speak a tagged line: the style, and its clip if the voice
+    /// has one for the language. `None` for an untagged line.
+    pub fn emotion(&self, line: &Line, language: Language) -> Option<Emotion> {
+        let name = line.emotion.clone()?;
+        let reference = self
+            .styles
+            .as_ref()
+            .and_then(|set| set.find(language, &name).map(|clip| (set, clip)))
+            .map(|(set, (info, path))| StyleReference {
+                audio: path.clone(),
+                text: info.text.clone(),
+                model: set.model.clone(),
+            });
+        Some(Emotion { name, reference })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +83,9 @@ pub struct Line {
     /// Set on the first line of a turn: how the turn begins.
     #[serde(default)]
     pub turn_start: Option<Link>,
+    /// The emotion tag of the turn, if it has one.
+    #[serde(default)]
+    pub emotion: Option<String>,
     pub key: String,
     pub seed: u64,
     pub state: LineState,
@@ -158,9 +181,14 @@ pub fn plan(
                 .iter()
                 .find(|v| crate::actors::same_name(&v.name, &segment.actor))
                 .ok_or_else(|| invalid(format!("no voice for actor '{}'", segment.actor)))?;
+            // A line without a tag keeps the key it had before emotion tags existed.
+            let style = segment
+                .emotion
+                .as_ref()
+                .map_or(String::new(), |e| format!("\n{e}"));
             let key = sha256_hex(
                 format!(
-                    "{}\n{}\n{}",
+                    "{}\n{}\n{}{style}",
                     voice.fingerprint,
                     language.code(),
                     segment.text
@@ -175,6 +203,7 @@ pub fn plan(
                 text: segment.text.clone(),
                 pause_ms: segment.pause_ms,
                 turn_start: segment.turn_start,
+                emotion: segment.emotion.clone(),
                 key,
                 seed,
                 state: LineState::Pending,
@@ -226,13 +255,14 @@ fn render_checked(
     engine: &mut dyn TtsEngine,
     line: &Line,
     language: Language,
+    emotion: Option<&Emotion>,
     monitor: &dyn Monitor,
 ) -> Result<(Audio, u64, Vec<String>)> {
     let mut best: Option<(Audio, u64, Vec<String>)> = None;
     for attempt in 0..MAX_ATTEMPTS {
         monitor.check_cancelled()?;
         let seed = line.seed.wrapping_add(attempt);
-        let audio = engine.render(&line.text, language, seed)?;
+        let audio = engine.render(&line.text, language, seed, emotion)?;
         let flags = generation_flags(&audio, &line.text);
         if flags.is_empty() {
             return Ok((audio, seed, flags));
@@ -270,6 +300,7 @@ pub fn render_pending(
         }
     }
     let mut stats = Stats::default();
+    let mut fallbacks = 0usize;
     for actor in order {
         let voice = voices
             .iter()
@@ -293,8 +324,16 @@ pub fn render_pending(
                 &format!("{} ({} of {total})", voice.name, stats.rendered + 1),
             );
             let started = Instant::now();
-            let (audio, seed, flags) =
-                render_checked(engine.as_mut(), &line, manifest.language, monitor)?;
+            let emotion = voice.emotion(&line, manifest.language);
+            // The count is logged, never the text of the line.
+            fallbacks += usize::from(emotion.as_ref().is_some_and(|e| e.reference.is_none()));
+            let (audio, seed, flags) = render_checked(
+                engine.as_mut(),
+                &line,
+                manifest.language,
+                emotion.as_ref(),
+                monitor,
+            )?;
             stats.work_seconds += started.elapsed().as_secs_f64();
             stats.audio_seconds += audio.seconds();
             stats.rendered += 1;
@@ -303,6 +342,11 @@ pub fn render_pending(
             manifest.finish(&line.key, seed, &flags, Origin::Local);
             manifest.save(folder)?;
         }
+    }
+    if fallbacks > 0 {
+        monitor.log(&format!(
+            "{fallbacks} tagged lines had no reference clip for their emotion and used the default voice reference"
+        ));
     }
     Ok(stats)
 }
@@ -330,6 +374,7 @@ pub fn assemble_episode(manifest: &Manifest, folder: &Path, title: &str) -> Resu
 mod tests {
     use super::*;
     use crate::testkit::{FakeEngines, TestMonitor};
+    use crate::voices::{ClipInfo, StyleSet};
 
     fn voices() -> Vec<ResolvedVoice> {
         ["Andrea", "Beatrice"]
@@ -341,6 +386,7 @@ mod tests {
                 spec: VoiceSpec::Design {
                     description: name.to_string(),
                 },
+                styles: None,
             })
             .collect()
     }
@@ -358,6 +404,7 @@ mod tests {
             text: text.to_string(),
             pause_ms: 200,
             turn_start: Some(Link::Sequential),
+            emotion: None,
         })
         .collect()
     }
@@ -389,6 +436,51 @@ mod tests {
         assert!(seconds > 6.0);
         assert!(tmp.path().join("out/episode.mp3").is_file());
         assert!(tmp.path().join("out/notes.txt").is_file());
+    }
+
+    // covers: REQ-144
+    #[test]
+    fn a_tagged_line_gets_its_style_clip_and_untagged_keys_do_not_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut voices = voices();
+        let clip = ClipInfo {
+            language: Language::En,
+            style: "cheerful".into(),
+            file: "references/en/cheerful.wav".into(),
+            text: "What a lovely day.".into(),
+            seconds: 5.0,
+            take: "a-t1.wav".into(),
+        };
+        voices[0].styles = Some(StyleSet {
+            model: "base-model".into(),
+            clips: vec![(clip, tmp.path().join("cheerful.wav"))],
+        });
+        let plain = segments();
+        let untagged = plan(&plain, &voices, Language::En, None, tmp.path()).unwrap();
+        // The key is what 0.6.0 computed: voice, language and text only.
+        let old =
+            sha256_hex(format!("fp-Andrea\nen\n{}", plain[0].text).as_bytes())[..32].to_string();
+        assert_eq!(untagged.lines[0].key, old);
+
+        let mut tagged = segments();
+        for segment in &mut tagged {
+            segment.emotion = Some("cheerful".into());
+        }
+        let mut manifest = plan(&tagged, &voices, Language::En, None, tmp.path()).unwrap();
+        assert_ne!(manifest.lines[0].key, old);
+        let engines = FakeEngines::default();
+        let monitor = TestMonitor::default();
+        render_pending(&mut manifest, tmp.path(), &voices, &engines, &monitor).unwrap();
+        let asked = engines.emotions();
+        // Andrea has the clip; Beatrice has none and falls back, counted but not quoted.
+        let reference = asked[0].as_ref().unwrap().reference.as_ref().unwrap();
+        assert_eq!(reference.text, "What a lovely day.");
+        assert_eq!(reference.model, "base-model");
+        assert!(asked[2].as_ref().unwrap().reference.is_none());
+        assert!(asked.iter().all(|e| e.as_ref().unwrap().name == "cheerful"));
+        let logs = monitor.logs().join("\n");
+        assert!(logs.contains("2 tagged lines"), "{logs}");
+        assert!(!logs.contains("sentence"), "{logs}");
     }
 
     // covers: REQ-096, REQ-097, REQ-072

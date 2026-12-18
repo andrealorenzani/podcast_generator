@@ -51,6 +51,12 @@ Real conversations overlap. The owner can mark a turn that starts while the prev
 - **Marks:** in plain text and YAML, `[overlap]` or `[interrupt]` at the start of the turn's text, for example `Beatrice: [interrupt] Wait, that is not right.`. In XML, an attribute on the actor's tag, for example `<Beatrice interrupt="yes">Wait, that is not right.</Beatrice>`. The same dialogue gives the same turns in every format.
 - A mark on the first turn of an episode is an error. The point of the cut is fixed at the middle of the previous turn; choosing another point is future work.
 
+## Emotion tags (0.6.1)
+
+- The emotions are the emotional styles of the recording script (neutral, cheerful, serious, sad, angry, surprised, tender, questioning, excited, whispered, laughing).
+- Example, plain text: `Beatrice: [cheerful] Good morning.`; combined with a mark: `Beatrice: [interrupt] [angry] That is not right.`; XML: `<Beatrice emotion="angry">That is not right.</Beatrice>`.
+- The tag is part of the turn, so the same dialogue gives the same turns in the three formats (REQ-143, REQ-134). Its audible effect is judged by listening (REQ-144).
+
 ## Actors
 
 - Up to **5 actors**, saved in the configuration and reused between episodes. A sixth is refused.
@@ -110,13 +116,17 @@ Each export includes a note stating that the voices are synthetic (computer-gene
 - REQ-078 (implemented): Jobs are queued; the owner sees progress, previews a line and can redo one line.
 - REQ-079 (implemented): Each export carries a note that the voices are synthetic (computer-generated).
 - REQ-133 (implemented): The main area has a Save text button that writes the episode text to a file chosen by the owner, in the current format; saving does not change the text in the editor.
-- REQ-134 (implemented): Changing the text format rewrites the text automatically into the new format, with the same turns and overlap or interruption marks (REQ-046). If the text cannot be read in the current format, nothing is changed and the problem is shown (REQ-043).
+- REQ-134 (implemented): Changing the text format rewrites the text automatically into the new format, with the same turns and the same overlap, interruption and emotion marks (REQ-046, REQ-096, REQ-143). If the text cannot be read in the current format, nothing is changed and the problem is shown (REQ-043).
 - REQ-132 (implemented): Encode episode, when sent to a GPU provider, shows the rental options of REQ-130 (provider, GPU model, memory, disk, maximum price per hour, maximum run time, waiting time), each as a dropdown with its default, and the Check costs button (REQ-131). The training options (REQ-128, REQ-129) do not apply: the cloud render uses the voice's own model size and cannot change it (REQ-095).
 - REQ-096 (implemented): A turn can be marked as an overlap or an interruption of the previous turn, in all three formats: `[overlap]` or `[interrupt]` at the start of the text in plain text and YAML, an `overlap="yes"` or `interrupt="yes"` attribute on the actor's tag in XML; the same dialogue gives the same turns (REQ-046).
 - REQ-097 (implemented): A marked turn starts at the middle of the audio of the previous turn. An overlap plays both voices together, the previous one lowered by 6 dB while they overlap; an interruption stops the previous voice abruptly at that point with a fade of about 20 ms.
 - REQ-098 (implemented): A mark on the first turn is an error shown as in REQ-043; the status line shows the number of overlaps and interruptions.
+- REQ-143 (implemented): A turn may start with an emotion tag: one of the emotional style names of REQ-086 in square brackets, for example `Beatrice: [cheerful] Good morning.`. Tags are matched ignoring case. The tag may follow an overlap or interruption mark (`[interrupt] [cheerful] ...`). In XML it is an `emotion="cheerful"` attribute on the actor's tag. A turn without a tag is rendered as before this version. An unknown emotion tag is an error shown as in REQ-043, and encoding waits until it is fixed.
+- REQ-144 (implemented): A tagged turn is rendered in the emotional style of its tag for an actor with a trained voice model. Limit (0.6.1): for an actor with a voice described by text (no trained model) the tag does not yet change the audio, because the app renders that voice as a clone of its preview clip. How clearly the voice shows the emotion is judged by listening (R30).
+- REQ-145 (implemented): The script guide has a section on generating a script with a text-generation tool: a prompt the owner can copy, which gives the actors' names, the three formats, the marks and emotion tags allowed, and the rule to use only them; and an example output that the app reads without errors.
 
 ## Known limits
 
 - Overlap lowers the earlier voice only while both voices are heard (accepted deviation, 0.3.0).
 - The wording of the disclosure note and the platform rules are the owner's responsibility.
+- Emotion tags (0.6.1): for an actor with a voice described by text (no trained model) the tag does not yet change the audio (REQ-144); the effect for trained voices is judged by listening (R30).

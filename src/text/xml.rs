@@ -158,6 +158,10 @@ fn mark(tag: &BytesStart, line: usize, out: &mut Builder) {
         let link = match name {
             "overlap" => Link::Overlap,
             "interrupt" => Link::Interrupt,
+            "emotion" => {
+                out.emotion(&attribute.value);
+                continue;
+            }
             _ => continue,
         };
         match attribute.value.as_ref() {

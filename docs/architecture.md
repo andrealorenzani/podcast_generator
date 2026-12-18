@@ -27,6 +27,7 @@ Status: 0.1.0 to 0.3.0 are built (see the [changelog](changelog.md)). 0.4.0 is i
 - [architecture-quality.md](architecture-quality.md): non-functional targets (speed, memory, reliability, portability), test strategy, MSRV.
 - [architecture-dependencies.md](architecture-dependencies.md): Rust crates and Python packages with licence, version and reason; rejected options.
 - [architecture-cloud-storage.md](architecture-cloud-storage.md): results on the rented machine and the download window (0.3.0): why no storage, the window, its cost.
+- [architecture-voice-folder.md](architecture-voice-folder.md): 0.6.1 portable voice folder, owner-only storage, emotion tags and their rendering, the guides (planned).
 
 The module architecture of the code: `docs/code-architecture.md` (written by the principal engineer).
 
@@ -52,6 +53,7 @@ The module architecture of the code: `docs/code-architecture.md` (written by the
 | Rented access | One-off SSH public key in the start script (Vast.ai, RunPod); GPU.ai: one-off key registered on the owner's account per rental; Packet.ai: the owner's standing key; system `ssh`/`scp` | The documented APIs; see [providers](architecture-providers.md#access-to-the-rented-machine) |
 | Storage | JSON files and WAV files in `~/.local/share/voice-podcast/`, atomic writes | No database needed; resume from per-sentence manifests |
 | Secrets | System keyring, else a `0600` file per provider in the data folder; the data folder is refused inside a git project; a redacting type | REQ-002, REQ-093, REQ-114 |
+| Portable voice (0.6.1) | The voice folder is self-contained (`voice.json` lists its files with SHA-256; `how-to-load.txt`), owner-only modes, no encryption; per-style reference clips make emotion tags | REQ-143..147; [voice folder](architecture-voice-folder.md) |
 | Recording to disk | Each take is a WAV file written while recorded; a crash repairs its header at the next start | A crash loses at most the take in progress (REQ-085) |
 | Downloads | `ssh` with a byte offset (`tail -c`), resumed after a cut; SHA-256 per file | Checkpoints are gigabytes; no new dependency |
 | Training estimate | Presets quick, standard, detailed, maximum set the epochs; the estimate is replaced by the measured trial | The owner sees time and cost before any click |
