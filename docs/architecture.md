@@ -28,6 +28,7 @@ Status: 0.1.0 to 0.3.0 are built (see the [changelog](changelog.md)). 0.4.0 is i
 - [architecture-dependencies.md](architecture-dependencies.md): Rust crates and Python packages with licence, version and reason; rejected options.
 - [architecture-cloud-storage.md](architecture-cloud-storage.md): results on the rented machine and the download window (0.3.0): why no storage, the window, its cost.
 - [architecture-voice-folder.md](architecture-voice-folder.md): 0.6.1 portable voice folder, owner-only storage, emotion tags and their rendering, the guides (planned).
+- [architecture-episodes.md](architecture-episodes.md): 0.7.0 episode generator, a development-environment tool outside the app: command, actor definitions, record format, length stages, tests and privacy (planned).
 
 The module architecture of the code: `docs/code-architecture.md` (written by the principal engineer).
 

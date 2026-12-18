@@ -74,6 +74,7 @@ Trusted: the laptop OS account, the Python environment pinned by the app, the ow
 - Logs hold no recording or episode text.
 - Imported recordings and the transcript check stay on the laptop.
 - No telemetry, no accounts, no network calls except the providers the owner has keyed, the one-time downloads and nothing else.
+- Episode generator (0.7.0, development tool, not in the app): actor files and the discussion record stay in the git-ignored `podcast_secret_files/`; actor personas and topic go to the model, web searches carry topic terms only ([architecture-episodes.md](architecture-episodes.md)).
 
 ## Supply chain and licences
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0 — 2026-12-18 01:02 +0000
+
+### Added
+- Business scope: an episode generator for the owner, a `/generate-episode` command that takes the length in minutes, two or more actors and a detailed Italian or English topic, and writes a script file for the app; the host is the first actor named, and each actor is read from its `*.actor.md` file in `podcast_secret_files/` (REQ-149, REQ-150, REQ-151).
+- Business scope: the actors search the web on the topic in the way their personality suggests, speak one sentence per turn through the documenter, and the episode ends at about 130 words per minute with a closing moderated by the host; the script is saved in `podcast_secret_files/episodes/` in the script guide format, with the discussion record beside it (REQ-152 to REQ-155).
+- Business scope: actor files, the discussion record and the episode stay in the git-ignored folder and are sent only to the model calls and web searches of the episode (REQ-156); the details are in `docs/business-episodes.md`.
+- Architecture: the episode generator design in `docs/architecture-episodes.md` (command, actor definitions, helper script, record format, length stages, tests, privacy) and its security note in `docs/architecture-security.md`.
+
+### Workflow
+- The `/generate-episode` command (`.claude/commands/generate-episode.md`), its actor agent `episode-actor` (`.claude/agents/episode-actor.md`) and the helper `scripts/episode.sh` are added; they are an owner's tool outside the app, skipped by the clone manifest, and the desktop program is unchanged in 0.7.0.
+
 ## 0.6.1 — 2026-12-17 23:40 +0000
 
 ### Added

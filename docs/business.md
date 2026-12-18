@@ -30,6 +30,7 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 | Cost safety and cloud | Price and time limits, confirmation, destruction of rented machines, leftover check, cloud rendering, download and waiting time of results (0.3.0); four GPU providers: Vast.ai, GPU.ai, Packet.ai, RunPod (0.4.0); background offer search for the Send to a provider forms (0.6.0) | [business-cloud.md](business-cloud.md) |
 | Voices | Recording, recordings made outside the app (0.3.0), recording script as a markdown document (0.4.0), take cleaning and level (0.6.0), training on a rented GPU, listen and choose, saved voices, backup, consent | [business-voices.md](business-voices.md) |
 | Editor and episodes | Main window, three text formats, actors, overlaps and interruptions (0.3.0), rendering on the laptop, disclosure note | [business-editor.md](business-editor.md) |
+| Episode generator (planned 0.7.0) | The owner's tool that writes a first script draft from a topic, a length and two or more actors, with web searches per personality; not part of the desktop program | [business-episodes.md](business-episodes.md) |
 
 ## Requirements
 
@@ -66,6 +67,7 @@ Each feature is a set of requirements (REQ lines) in the sub-documents.
 - **Version 0.6.0 (implemented, tests with fakes only; owner's request):** (a) every training take is cleaned and levelled with filters only, no machine-learning model, the raw take kept beside it (REQ-135..137); (b) the offers of the providers with a key are searched in the background when Train a voice model is clicked and renewed at each Send to a provider, which lists only the providers with a coded integration (REQ-138..140).
 - **0.6.0 readings of the requirements, accepted:** the cleaned copy is used whenever it exists; a silent take is rejected, a clipped or too-quiet take is reported and used; the cleaning queue is in memory, so unfinished cleaning is not resumed after the app closes (older takes are cleaned only on request); HTTP 429 from a provider is waited for up to 30 seconds, then fails; an offer list is reused only for the same filter and under 10 minutes (D82..D85, business-voices.md and business-cloud.md).
 - **Version 0.6.1 (implemented, tests with fakes and the guide tests; owner's request):** (a) a table of contents in the README and a script guide linked from Usage (REQ-141, REQ-142); (b) an emotion tag for each emotional style, usable in the script in the three formats (REQ-143..145); (c) the trained model kept in a portable voice folder, readable only by the owner (REQ-146, REQ-147); (d) a guide to making good training material and to each training step (REQ-148).
+- **Version 0.7.0 (implemented; owner's request; live run not yet verified):** an episode generator, an owner's tool outside the desktop program, that writes a script draft from a topic, a length and two or more actors; the decisions are in [business-episodes.md](business-episodes.md) (REQ-149..156).
 
 ## Out of scope
 
@@ -114,4 +116,5 @@ Acceptance that tests cannot check: the voice sounds like the owner and natural 
 - [business-voices.md](business-voices.md): recording, recordings made outside the app, training, saved voices, consent, requirements.
 - [business-cloud.md](business-cloud.md): cost safety, rented machines, download and waiting time of results, leftover check, cloud rendering.
 - [business-editor.md](business-editor.md): main window, text formats, overlaps and interruptions, emotion tags, actors, rendering, disclosure.
+- [business-episodes.md](business-episodes.md): the episode generator (0.7.0, implemented): inputs, how an episode runs, requirements REQ-149..156, decisions, risks.
 - User guides, written from REQ-142, REQ-145 and REQ-148: [script-guide.md](script-guide.md) (writing a script, with an example prompt for a text-generation tool) and [training-guide.md](training-guide.md) (making training material, and what happens at each training step).

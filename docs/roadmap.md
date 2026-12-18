@@ -39,6 +39,21 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Optional encryption of the voice folder** — the folder is only readable by the owner (REQ-147); encrypting the model at rest is an option, not yet decided (source: 0.6.1, business D88 and R31). A candidate is a key in the OS keyring, which conflicts with loading the folder outside the app; the owner decides.
 - **Style references for voices trained before 0.6.1** — those voices have no style reference clips, so tagged lines fall back to the default reference; a later step can cut the clips from the training takes when they still exist (source: 0.6.1, architecture future work).
 
+## Episodes
+
+- **Live dry run of the episode command** — in 0.7.0 the continuation of a started actor with SendMessage, the cost per episode and the context growth were not measured; run one short episode, check that a continued actor keeps its context (if not, the command must stop and report), and record the numbers before the caps and model choices below (source: 0.7.0, untested after the build).
+- **Episode length bound** — the 1 to 180 minute range is the engineer's default for 0.7.0; confirm or change it after the first live runs (source: 0.7.0, build default).
+- **Floor and interrupt rules of the episode loop** — the command leaves the choice of the next speaker and of interruptions to the loop; the helper enforces only the 60-word limit per turn and one interrupt per actor in four turns; add rules only if live runs need them (source: 0.7.0, build deviation).
+- **Script check stricter than the app** — the episode helper refuses an unknown actor and any square bracket in the text, where the app only warns about an unknown actor; align the two after a live run (source: 0.7.0, build deviation).
+- **Resume an unfinished episode** — an episode generation stopped by a crash or a closed session cannot be resumed in 0.7.0; keep the discussion record so the run can continue (source: 0.7.0, postponed from the 0.7.0 request, REQ-149 to REQ-156 scope).
+- **Cost and length caps for episodes** — about 1,000 resumed messages per 20-minute episode with three actors (estimate); no cost cap and no maximum length in 0.7.0; set them after the cost of a real episode is measured (source: 0.7.0, risk and out of scope).
+- **Tune the speaking rate of episodes** — the length estimate uses 130 words per minute with a 10% tolerance; tune the rate after real episodes (source: 0.7.0, REQ-154 estimate).
+- **Context growth of long episodes** — each actor keeps its context to the end, so long episodes grow it; set a cap after measurement (source: 0.7.0, architecture future work).
+- **Cost of the episode loop model** — the model the loop runs on sets the cost of every resumed message; choose it after measuring a real episode (source: 0.7.0, architecture future work).
+- **YAML or XML episode output** — the episode script is plain text in 0.7.0; a YAML or XML output is a later step (source: 0.7.0, architecture future work).
+- **Fact checking of episodes** — out of scope in 0.7.0; a later step could check the facts the actors state (source: 0.7.0, architecture future work).
+- **Owner acceptance of episodes** — after a live run, check that the discussion is readable, that the facts stated by the actors were checked, and that the script opens in the app without error (source: 0.7.0, owner acceptance plan).
+
 ## Performance
 
 - **Editor speed** — the editor's speed is unmeasured: the 16 ms target for 1,000 turns has not been measured; measure it with the native window (source: 0.4.0, architecture future work).
@@ -96,6 +111,7 @@ Improvements and known limits for future versions, grouped by area. Each item na
 
 ## Workflow
 
+- **Episode helper tests on Windows** — the episode helper tests are Unix only; CI on Windows must skip them (source: 0.7.0, architecture future work).
 - **Release snapshot skips ignored files** — the release snapshot script must skip git-ignored files, so the provider comparison does not enter `releases/` (source: 0.4.0, architecture future work).
 - **Largest files** — `ui/voices.rs`, `app/cloud.rs`, `imports.rs` and `rental.rs` are to be split at the release pass (source: 0.4.0, code review).
 - **Server crates kept for tests** — `axum` and `tokio` remain dev-dependencies for the fake Vast.ai server; replace them with a lighter test double if they become a burden (source: 0.4.0, known limitation).

@@ -18,6 +18,7 @@ How AI agents build this project: who does what, which commands exist, which rul
 - Every agent's return to the command is short: `[SEVERE]` questions for the user, the list of changed files, and `## Future work` bullets.
 - **Models** (`AGENTS.md` rule 13): Product Manager, Architect and Documenter always use `haiku`. The Principal Engineer uses `opus` if the selected session model is Opus, otherwise `sonnet`; the agent file says `sonnet` and `/add-feature` and `/release` pass `model: opus` in the Agent call when needed. In `/release` the consolidation (step 2) and the page regeneration (step 6) are **always** on `opus`. The Analyst always uses `haiku`.
 - Agent colors available in Claude Code: red, blue, green, yellow, purple, orange, pink, cyan.
+- `episode-actor` (`.claude/agents/episode-actor.md`, cyan, haiku) is **not a development agent**: it plays one actor of an episode, started only by `/generate-episode` with `WebSearch` and `WebFetch` only. It is outside the table above and has no private notes or human doc.
 
 ## Commands
 
@@ -28,6 +29,7 @@ How AI agents build this project: who does what, which commands exist, which rul
 | `/clone-workflow <dir>` | `.claude/skills/clone-workflow/SKILL.md` | Exports the workflow to another directory (see **Cloning the workflow**). |
 | `/analysis <question>` | `.claude/commands/analysis.md` | Asks the read-only Analyst (haiku; `Read`, `Glob`, `Grep` only) to answer a question about the project from all the documents and the code. Nothing is written by the agent or by the command. |
 | `/release [name]` | `.claude/commands/release.md` | Releases the **current** version (below). |
+| `/generate-episode <minutes> <actors> <topic>` | `.claude/commands/generate-episode.md` | Owner's generator, **outside the app** (not a feature of `podcast_generator`, not cloned): a loop of actor agents writes a podcast script from the actor files in `podcast_secret_files/`, with the helper `scripts/episode.sh`. Not part of the feature pipeline. |
 
 ### `/add-feature` pipeline
 ```
@@ -117,6 +119,7 @@ Project skills go in `.claude/skills/<name>/SKILL.md`.
 | `scripts/collect-release.sh` | `<version> "<name>"`: create `releases/<version> - <name>/` with `docs/` (README, docs, ai-docs unchanged), `sources.zip` (tracked + new files, without `releases/`) and `RELEASE_NOTES.md` (changelog entries) |
 | `scripts/release-guard.sh` | fail if a file under `releases/` was modified/renamed |
 | `scripts/test-annotations.sh` | CI: turn failing tests into GitHub annotations |
+| `scripts/episode.sh` | helper of `/generate-episode` (owner's tool, outside the app, not cloned): checks the inputs and the actors, keeps the discussion record, measures the length and writes the script |
 | `scripts/code-map.sh`, `module-deps.sh`, `symbol.sh`, `req.sh`, `req-code.sh`, `reqs-status.sh`, `doc-index.sh`, `doc-section.sh` | read-only helpers to find code, requirements and doc sections |
 
 Local coverage needs `cargo install cargo-llvm-cov` and `rustup component add llvm-tools-preview`.
@@ -161,3 +164,4 @@ Never cloned: sources, `Cargo.*`, `README.md`, release snapshots, sub-documents,
 - 2026-12-11 — cloned from /home/andrea/workspace/contract_broker
 - 2026-12-11 — agents are denied reading the stored Vast.ai key and the system keyring; the repository address is filled in; `.claude/settings.json` is now a template in the clone
 - 2026-12-11 — the docs check ignores git-ignored sub-documents (local-only files such as the provider comparison)
+- 2026-12-18 — `/generate-episode`, its actor agent and `scripts/episode.sh` added as an owner's tool outside the app; the clone manifest skips them

@@ -1,6 +1,6 @@
 # Voice Podcast
 
-![version](https://img.shields.io/badge/version-0.6.1-blue)
+![version](https://img.shields.io/badge/version-0.7.0-blue)
 ![build](https://github.com/andrealorenzani/podcast_generator/actions/workflows/build.yml/badge.svg)
 ![coverage](https://img.shields.io/badge/coverage-92.1%25-green)
 ![rust](https://img.shields.io/badge/rust-1.100%2B-orange)

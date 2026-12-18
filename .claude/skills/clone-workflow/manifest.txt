@@ -14,6 +14,9 @@ copy .claude/agents/architect.md
 copy .claude/commands/add-feature.md
 copy .claude/commands/analysis.md
 copy .claude/commands/change-workflow.md
+skip .claude/commands/generate-episode.md
+skip .claude/agents/episode-actor.md
+skip scripts/episode.sh
 copy .github/workflows/pages.yml
 copy scripts/doc-replace.sh
 copy scripts/limited.sh
@@ -23,12 +26,12 @@ copy scripts/doc-section.sh
 copy scripts/release-guard.sh
 copy scripts/reqs-status.sh
 copy LICENSE
-template AGENTS.md b3472688b84ac021
+template AGENTS.md 9b613857453d1684
 template .claude/agents/analyst.md dcbf2f85ccf56087
 template .claude/agents/documenter.md 515712b6bacfe3ac
 template .claude/agents/principal-engineer.md 61191e5da72ba9f7
 template .claude/commands/release.md 299793875d96e0ba
-template docs/workflow.md 8314c893afa50eb3
+template docs/workflow.md 7af78917136e3cdb
 template .github/workflows/build.yml ca66172a8dd9434f
 template scripts/code-map.sh ceaf6c441e328d6b
 template scripts/collect-release.sh 04e31c11bf8883e2

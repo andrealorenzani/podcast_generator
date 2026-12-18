@@ -28,9 +28,15 @@
 - docs/architecture-dependencies.md § Rejected engines and models — L102-107 (6 lines)
 - docs/architecture.md § Architecture — L1-6 (6 lines)
 - docs/architecture.md § Overview — L7-17 (11 lines)
-- docs/architecture.md § Sub-documents — L18-33 (16 lines)
-- docs/architecture.md § Main technical decisions — L34-82 (49 lines)
-- docs/architecture.md § Open points — L83-97 (15 lines)
+- docs/architecture.md § Sub-documents — L18-34 (17 lines)
+- docs/architecture.md § Main technical decisions — L35-83 (49 lines)
+- docs/architecture.md § Open points — L84-98 (15 lines)
+- docs/architecture-episodes.md § Episode generator: design (0.7.0, planned) — L1-12 (12 lines)
+- docs/architecture-episodes.md § Run — L13-26 (14 lines)
+- docs/architecture-episodes.md § Record line format — L27-32 (6 lines)
+- docs/architecture-episodes.md § Consequences — L33-39 (7 lines)
+- docs/architecture-episodes.md § Tests — L40-43 (4 lines)
+- docs/architecture-episodes.md § Security and privacy — L44-49 (6 lines)
 - docs/architecture-offers.md § Offers in the background: design (0.6.0, planned) — L1-4 (4 lines)
 - docs/architecture-offers.md § When a search runs — L5-11 (7 lines)
 - docs/architecture-offers.md § How it is built — L12-19 (8 lines)
@@ -62,8 +68,8 @@
 - docs/architecture-security.md § Threats and controls — L25-53 (29 lines)
 - docs/architecture-security.md § Secrets — L54-61 (8 lines)
 - docs/architecture-security.md § Cost safety (technical side of REQ-010..014, REQ-106, REQ-110..112) — L62-70 (9 lines)
-- docs/architecture-security.md § Privacy — L71-77 (7 lines)
-- docs/architecture-security.md § Supply chain and licences — L78-87 (10 lines)
+- docs/architecture-security.md § Privacy — L71-78 (8 lines)
+- docs/architecture-security.md § Supply chain and licences — L79-88 (10 lines)
 - docs/architecture-ui.md § User interface: native window (0.4.0) — L1-4 (4 lines)
 - docs/architecture-ui.md § Choice — L5-11 (7 lines)
 - docs/architecture-ui.md § Structure — L12-18 (7 lines)
@@ -87,6 +93,7 @@ Refresh with `scripts/doc-index.sh <file>` after any change of a managed file (l
 - ai-docs/architecture-plan-0.5.0.md — technical plan 0.5.0 (PLAN 2026-12-11): built-today facts, decisions T69-T80, ADR-068..074 summary, NFR, risks R-S35..S41, 16 ordered steps with test names, owner questions Q1-Q3 with options.
 - ai-docs/architecture-plan-0.6.0.md — technical plan 0.6.0 (PLAN 2026-12-11): built-today facts, decisions T81..T91, ADR-075..079 summary, NFR, risks R-S42..R-S49, 11 ordered steps with test names, future work. Human docs: docs/architecture-cleaning.md, docs/architecture-offers.md.
 - ai-docs/architecture-plan-0.6.1.md — technical plan 0.6.1 (PLAN 2026-12-17): components touched, 9 ordered steps with test names (REQ-141..148), quality targets, risks. Decisions ADR-080..084. Human design: docs/architecture-voice-folder.md.
+- ai-docs/architecture-plan-0.7.0.md — technical plan 0.7.0 episode generator (PLAN 2026-12-18): components outside src/, protocol, 7 ordered steps with test names (REQ-149..156), risks R-E1..R-E7. Decisions ADR-085..090. Human design: docs/architecture-episodes.md.
 - ai-docs/architecture-providers.md — GPU provider facts with sources and dates (2026-12-11), 0.4.0 decision table per provider, and the obligations passed to the product manager (REQ-105, REQ-111, REQ-112 wording per provider). Git-ignored; source of docs/provider-comparison.md (Documenter).
 - ai-docs/architecture-vast-api.md — Vast.ai endpoints, offer fields, estimate formulas, client design, labels and catch-up (L1-end).
 - ai-docs/architecture-vast-storage.md — Vast.ai storage facts 2026-12-11 and the closed decision Q-S (no storage).
@@ -103,7 +110,8 @@ Refresh with `scripts/doc-index.sh <file>` after any change of a managed file (l
 - 0.4.0 (planned): REQ-001, REQ-107 ui and app (window, no web page; launchers: Linux entry, macOS bundle and Windows shortcut from CI); REQ-108 providers (four providers, key per provider); REQ-109 providers, ui (offers of all keyed providers); REQ-110 cost, providers (price, estimate, billed, limits for each provider); REQ-111 rental, providers (destroy rules per provider: ADR-063..065); REQ-112 providers, ui (per-provider warning and confirmation; ADR-055); REQ-113 rental, jobs (catch-up per provider); REQ-114 secrets, providers, tests (no provider key on machine, log, archive); REQ-115 testkit (fake servers only); REQ-116 docs/provider-comparison.md (git-ignored); REQ-117..119 recording::script_doc, ui (markdown document).
 - 0.6.1 (planned): REQ-141, 142, 145, 148 docs only (Documenter; tests of REQ-145 in the Principal Engineer's step 9); REQ-143 text (tag parse); REQ-144 generation (Line.emotion), engine (reference pair or instruction), voices (clip choice), cloud_render (manifest); REQ-146, 147 voices (folder, files list, how-to-load.txt), store (set_mode).
 - 0.6.0 (planned): REQ-135..137 audio::clean, recording (take record), settings (switch), training (clip choice), jobs (Clean kind); REQ-138..140 app::offers, providers (search), ui (dropdowns, Train and Send clicks).
-- Numbering gaps are unused (business rule). Next free ID: REQ-149 (after the 0.6.1 PLAN).
+- 0.7.0 (planned): REQ-149..156 are tools outside `src/` (ADR-085): command, actor agent and `scripts/episode.sh`; tests in `tests/episodes.rs` (no app module).
+- Numbering gaps are unused (business rule). Next free ID: REQ-157 (after the 0.7.0 PLAN).
 
 ## Component map
 ui → app (only). app → jobs, text, actors, recording, voices, settings, cost, rental, imports, providers, secrets. generation → engine (python_env), audio (timeline), text, jobs; imports → audio, engine (transcribe), voices, jobs; training → rental, providers, ssh, cost, voices, audio, jobs, recording (readiness); rental → providers, ssh, cost, jobs; cloud_render → rental, ssh, cost, generation pieces; providers → trait GpuProvider with capability rows; providers/vast (built), providers/runpod, providers/gpuai, providers/packetai (0.4.0); secrets → launch (placement guard); system → Linux: dbus sleep inhibit and launcher entry; macOS/Windows: caffeinate and PowerShell helper; notify-rust, sysinfo, open. CI only: macOS bundle and Windows shortcut (`.github/workflows/build.yml`). Full table: docs/architecture-components.md. No web, no axum, no storage component (ADR-047). 0.5.0 additions: recording::folder (training-data, ADR-068), recording::progress, audio::check histogram, text render/reformat, cost::forecast, app choice model (ADR-069..074); no new dependency edge (app still the only caller of the modules listed). 0.6.0 additions: `audio::clean` (called by `jobs` kind Clean, submitted by `app` only; pure DSP plus streaming driver; reads `recording` WAV files; writes `.clean.wav`), `app::offers` (owns the per-provider slots; calls `providers` search only on its threads; UI reads slots), `training::select_clips` reads the clean copy when present. Edges added: jobs→audio::clean, app→offers, offers→providers, training→audio (read of copy path only). No new crate edge.
@@ -123,6 +131,7 @@ ui → app (only). app → jobs, text, actors, recording, voices, settings, cost
 - Coverage ≥85% line, 100% feature (rule 7b).
 
 ## Crate shortlist (latest at 2026-12-11; exact in Cargo.lock)
+0.7.0 changes: none (no crate; the helper uses bash, awk and coreutils; tests use the app's own `text` module).
 0.6.1 changes: none (no crate, no Python package; ADR-081 rejects a keyring-based encryption for 0.6.1).
 0.6.0 changes: `realfft` 3.5.1 (MIT, MSRV 1.61) becomes a direct dependency (already in Cargo.lock through `rubato`; no new crate; ADR-075). Nothing else. 0.5.0 changes: none. cpal 0.18.2 (`DeviceTrait::description()`, `DeviceDirection`, `DeviceType`) for the microphone rule; egui-file-dialog 0.17.0 save mode for Save text and Download script; no crate for forecast, progress, histogram or migration (std only).
 0.4.0 changes: eframe 0.38.0 (MIT/Apache-2.0; default-features off; glow, x11, wayland, clipboard, links; MSRV 1.95; no accesskit, no wgpu); egui 0.38.0 (via eframe, MIT/Apache); egui-file-dialog 0.17.0 (MIT, egui 0.38); pulldown-cmark 0.13.6 (MIT, default-features off); egui_kittest 0.38.0 dev (MIT/Apache, default-features off, check zbus); removed: axum 0.8.9 (and its multipart feature), tokio as direct dependency (stays via reqwest 0.13.5 and hyper); `open` 5.4.5 and `notify-rust` 4.19.0 kept (notify-rust uses zbus 6.6.0, not the advisory version). No crate added for the providers (REST via reqwest, SSH via system `ssh`/`scp`, JSON via serde_json); no crate for the macOS bundle or Windows shortcut (CI scripts). Rejected 0.4.0: iced 0.14.0, slint 1.19.1, gpui 0.3.0, webview toolkits, egui_commonmark (not needed), rfd, accesskit (zbus 5 via accesskit_unix 0.24.2), wgpu (build size).
@@ -223,7 +232,16 @@ Drift to fix at step 19: Cargo.toml has `keyring-core = "1.0.0"` while ADR-048 a
 - ADR-083 (0.6.1, T103, REQ-144, R30) Rendering a tagged line: voice-model actors use the reference pair of their style and language (`references/<lang>/<style>.wav` with its transcript) in the same voice-cloning call as `reference.wav`; voice-description actors get `<description>, <style>` as instruction. Clip choice at install: cleaned copy of a take with a transcript, 3 to 10 s, closest to 6 s, earlier on ties; no take = no clip, default reference, render log counts it (no text logged). Alt: style words in the text (rejected: unreliable on the model); a fine-tune per style (rejected: GPU cost and time, D29 already learns style from the groups). Reason: uses the cloning path already tested live in 0.2.0-0.4.0; effect judged by listening. Assumption, to verify by listening: the ICL reference carries the emotion of its clip.
 - ADR-084 (0.6.1, T104, REQ-141, REQ-142, REQ-145, REQ-148, D89, D91) Guides and README table of contents are hand-written Markdown (Documenter); no generator, no new crate. A test reads the example output of the script guide (REQ-145). Alt: a generated TOC via a script (rejected: one more tool to keep for 9 headings). Reason: smallest change; the example stays checked.
 
+## ADRs 0.7.0 (PLAN 2026-12-18; detail and steps in ai-docs/architecture-plan-0.7.0.md)
+- ADR-085 (0.7.0, REQ-149..156, D93) Episode generator is a development-environment tool: `.claude/commands/generate-episode.md` (main session = documenter loop), `.claude/agents/episode-actor.md` (generic actor, tools WebSearch and WebFetch only), `scripts/episode.sh` (deterministic steps, bash/awk/coreutils). No change in `src/`, no crate, no Python. Alt: a Rust binary calling an LLM API (rejected: new client and key handling; the app is unchanged, D93). Reason: smallest surface; the request is a command.
+- ADR-086 (0.7.0, T105, REQ-151, R-E1) Actors are resumable subagents: each spawned once (Agent, `episode-actor`, model haiku), continued with SendMessage on the same agent id until END; never re-spawned per turn. Alt: re-spawn per turn with the record (rejected: loses the actor's own reasoning and grows the prompt). Fallback if resume is not available: stop and report, no silent re-spawn.
+- ADR-087 (0.7.0, T106, REQ-153) Message protocol, one line per message: documenter to actor `FLOOR n=`, `HEARD n= <speaker> -> <to> [<kind>]: <sentence>`, `WRAP n=`, `CLOSE`, `END`, `FACTS:`; actor to documenter `SPEAK to=<name|all>: [emotion] <sentence>`, `INTERRUPT: <sentence>`, `PASS`, `SEARCH: <query>`, `BRIEF: <text>` (<=150 words, sources). A malformed reply is asked again once, then PASS. Alt: free text (rejected: parsing and privacy checks). Reason: the documenter can check every turn with the helper.
+- ADR-088 (0.7.0, T107, REQ-153, REQ-154) Turn order: host first; `to=<name>` gives the next floor; `to=all` gives it to the actor with fewest turns (ties by list order, host last). At most one interrupt granted per turn (host > addressee > others); an actor interrupts at most once in four turns; a granted sentence becomes the next turn with `[interrupt]`. A sentence is at most 60 words.
+- ADR-089 (0.7.0, T108, REQ-154, REQ-155, D95, D98) Length and output: words count speak/interrupt/close sentences without bracket tags; target = minutes x 130; stages continue (<0.90), wrap (>=0.90, host asked to close), force-close (>=1.10). Output is plain text `<slug>.txt` (slug from the topic, <=60 chars, never overwritten: suffix -2, -3); the record `<slug>.record.md` is kept beside it. A named YAML or XML format still gives plain text; the owner converts in the app. Alt: model-written script (rejected: unverifiable). Reason: mechanical, checkable.
+- ADR-090 (0.7.0, T109, REQ-149..156) Test strategy: `tests/episodes.rs` (cfg unix) runs `scripts/episode.sh` on fixtures in `tests/fixtures/episodes/`; `text::parse` checks the script rules against the app; text tests check the rule phrases of the command and the actor agent (accepted check, R35); the owner's live run is the acceptance. Clone: the three files are `skip` (podcast-specific).
+
 ## Open items
+- 0.7.0 [verify live, owner; R-E1, R-E2]: SendMessage resume of a spawned actor; messages and cost per episode (the record counts them).
 - 0.6.1 [verify by listening, owner; R30]: audible effect of each emotion tag with the style reference (ADR-083); fallback = default reference for all styles (owner decision). [verify live, owner]: Qwen3-TTS voice cloning with 3-10 s style clips.
 - Owner answers 2026-12-11 closed Q1-Q4 (ADR-063, ADR-064, ADR-065, ADR-066). Owner to be told in the command's report: (a) GPU.ai writes one public key to the owner's account per rental (ADR-063); (b) Packet.ai uses the owner's standing account key, not a one-off key (ADR-064, REQ-105 wording).
 - [verify live, owner-approved, not in tests] Vast.ai billing endpoint and units (offer memory, disk); SSH port fields; on-instance timer and the download-window destroy (ADR-012, ADR-047); scoped keys; prepaid rules; image digest. 0.4.0: RunPod container-exit terminate and `PUBLIC_KEY` path (ADR-065); GPU.ai countdown start, billing before `running`, account key registration and removal, SSH host and port fields, currency of `cost_cents` (ADR-063); Packet.ai `connection` schema, `name` in the list, standing key, no timer (ADR-064).
@@ -238,6 +256,7 @@ Drift to fix at step 19: Cargo.toml has `keyring-core = "1.0.0"` while ADR-048 a
 - Obligations for the product manager (REQ-105, REQ-111, REQ-112 wording per provider): ai-docs/architecture-providers.md § Obligations passed to the product manager.
 
 ## Status
+- 0.7.0 PLAN (2026-12-18, target version 0.7.0): plan ai-docs/architecture-plan-0.7.0.md; ADR-085..090; docs/architecture-episodes.md (new); docs/architecture.md updated. Owner's answer: /add-feature (not /change-workflow). No owner question; no new crate; no change in src/.
 - 0.6.1 PLAN (2026-12-17, target version 0.6.1): plan ai-docs/architecture-plan-0.6.1.md; ADR-080..084; docs/architecture-voice-folder.md (new); docs/architecture.md, -components.md, -security.md updated. No question for the owner: the product manager's defaults D87..D91 kept; no new crate.
 - 0.1.0 built and committed (plan: ai-docs/architecture-plan-0.1.0.md).
 - 0.2.0 built and committed (plan: ai-docs/architecture-plan-0.2.0.md); ADR-028..040.
