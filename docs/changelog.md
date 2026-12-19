@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.2 — 2026-12-19 15:50 +0000
+
+- Workflow: `/generate-episode` writes a freer conversation: turns of any length, no fixed limit on interruptions.
+- Workflow: the other actors see each turn before it is recorded and may interrupt, talk over it or add something; the speaker decides how to take it.
+- Workflow: the loop no longer tells actors what to say or how long to speak; actors get their whole description and are asked to talk, not to recite or invent facts about themselves.
+- Workflow: the script splits a turn that was cut into, so the cut-in starts where it was meant.
+
 ## 0.7.1 — 2026-12-19 15:15 +0000
 
 ### Added

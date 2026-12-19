@@ -133,10 +133,11 @@ fn search_queries_are_topic_terms_only_in_the_rules() {
 
 // covers: REQ-153
 #[test]
-fn append_accepts_one_sentence_per_turn_and_records_interrupts() {
+fn append_takes_turns_of_any_length_and_places_cut_ins() {
     let tmp = tempfile::tempdir().unwrap();
     let rec = tmp.path().join("r.record.md");
     let r = s(&rec);
+    let long = "word ".repeat(200);
     assert_eq!(
         run(&[
             "append",
@@ -145,64 +146,187 @@ fn append_accepts_one_sentence_per_turn_and_records_interrupts() {
             "Bob",
             "speak",
             "cheerful",
-            "Hello Bob."
+            long.trim()
         ]),
         (0, "n=1\n".into())
     );
+    let draft = "I think the old bridges stand because builders tested them.";
     assert_eq!(
-        run(&["append", r, "Bob", "all", "speak", "-", "Hi all."]).1,
+        run(&["append", r, "Bob", "all", "speak", "-", draft]).1,
         "n=2\n"
     );
-    assert_eq!(
-        run(&["append", r, "Alice", "Bob", "interrupt", "serious", "Wait."]).1,
-        "n=3\n"
-    );
-    // an actor interrupts at most once in 4 turns
-    let (code, out) = run(&["append", r, "Alice", "Bob", "interrupt", "-", "Again."]);
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("Alice"));
-    let record = std::fs::read_to_string(&rec).unwrap();
-    assert_eq!(record.lines().count(), 3);
-    assert!(record.contains("3\tAlice\tBob\tinterrupt\tserious\tWait."));
     // refusals name the input and add nothing
-    let long = "word ".repeat(61);
     for (args, named) in [
+        (vec!["append", r, "Alice", "all", "speak", "-", ""], "empty"),
         (
-            ["append", r, "Bob", "all", "speak", "-", long.trim()],
-            "sentence",
-        ),
-        (["append", r, "Bob", "all", "speak", "-", ""], "empty"),
-        (
-            ["append", r, "Bob", "all", "speak", "-", "A [laughs] b"],
+            vec!["append", r, "Alice", "all", "speak", "-", "A [laughs] b"],
             "brackets",
         ),
-        (["append", r, "Bob", "all", "shout", "-", "Hi."], "kind"),
         (
-            ["append", r, "Bob", "all", "speak", "furious", "Hi."],
+            vec!["append", r, "Alice", "all", "shout", "-", "Hi."],
+            "kind",
+        ),
+        (
+            vec!["append", r, "Alice", "all", "speak", "furious", "Hi."],
             "emotion",
         ),
-        (["append", r, "9bob", "all", "speak", "-", "Hi."], "speaker"),
         (
-            ["append", r, "Bob", "x y", "speak", "-", "Hi."],
+            vec!["append", r, "9bob", "all", "speak", "-", "Hi."],
+            "speaker",
+        ),
+        (
+            vec!["append", r, "Alice", "x y", "speak", "-", "Hi."],
             "addressee",
+        ),
+        (
+            vec!["append", r, "Alice", "Bob", "interrupt", "-", "No."],
+            "after",
+        ),
+        (
+            vec![
+                "append",
+                r,
+                "Alice",
+                "Bob",
+                "interrupt",
+                "-",
+                "No.",
+                "never said",
+            ],
+            "after",
+        ),
+        (
+            vec![
+                "append",
+                r,
+                "Alice",
+                "Bob",
+                "overlap",
+                "-",
+                "No.",
+                "tested them",
+            ],
+            "last word",
+        ),
+        (
+            vec![
+                "append",
+                r,
+                "Bob",
+                "all",
+                "interrupt",
+                "-",
+                "No.",
+                "I think",
+            ],
+            "own turn",
+        ),
+        (
+            vec!["append", r, "Alice", "Bob", "speak", "-", "No.", "I think"],
+            "after",
         ),
     ] {
         let (code, out) = run(&args);
         assert_eq!(code, 1, "{args:?}: {out}");
         assert!(out.contains(named), "{args:?} must name '{named}': {out}");
     }
-    assert_eq!(std::fs::read_to_string(&rec).unwrap().lines().count(), 3);
-    // the first turn cannot interrupt anything
+    assert_eq!(std::fs::read_to_string(&rec).unwrap().lines().count(), 2);
+    // any number of interruptions, each recorded with the place where it comes
+    let cut = [
+        "append",
+        r,
+        "Alice",
+        "Bob",
+        "interrupt",
+        "-",
+        "No, wait.",
+        "old BRIDGES, stand",
+    ];
+    assert_eq!(run(&cut).1, "n=3\n");
+    assert_eq!(
+        run(&[
+            "append",
+            r,
+            "Bob",
+            "Alice",
+            "interrupt",
+            "-",
+            "Let me finish.",
+            "no"
+        ])
+        .1,
+        "n=4\n"
+    );
+    // words heard: 200 + the 6 before the cut + 1 before the second cut + 3
+    assert_eq!(run(&["words", r]).1.trim(), "210");
+    let tally = run(&["tally", r]).1;
+    assert!(
+        tally.contains("Alice turns=2 words=201 interrupted_others=1 was_interrupted=1"),
+        "{tally}"
+    );
+    assert!(
+        tally.contains("Bob turns=2 words=9 interrupted_others=1 was_interrupted=1"),
+        "{tally}"
+    );
+    // the first turn cannot cut into anything
     let first = tmp.path().join("first.md");
     assert_eq!(
-        run(&["append", s(&first), "Bob", "all", "overlap", "-", "Hi."]).0,
+        run(&[
+            "append",
+            s(&first),
+            "Bob",
+            "all",
+            "overlap",
+            "-",
+            "Hi.",
+            "x"
+        ])
+        .0,
         1
     );
-    // the actors never talk to each other: the helper only knows the record, and the command
-    // routes every sentence through the documenter
+    // the actors never talk to each other: the command routes every word through the documenter
     let command = read(".claude/commands/generate-episode.md");
     assert!(command.contains("Actors never message each other"));
     assert!(command.contains("to **all the other actors**"));
+    assert!(command.contains("any length"));
+    let agent = read(".claude/agents/episode-actor.md");
+    for reply in ["CUT after=", "ADD to=", "YIELD", "HOLD", "THEN:"] {
+        assert!(command.contains(reply) && agent.contains(reply), "{reply}");
+    }
+}
+
+// covers: REQ-153
+#[test]
+fn script_splits_a_turn_so_that_a_cut_in_starts_where_it_was_meant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script = |name: &str, kind: &str, after: &str| {
+        let rec = tmp.path().join(format!("{name}.record.md"));
+        let out = tmp.path().join(format!("{name}.txt"));
+        let draft = "one two three four five six seven eight nine ten";
+        assert_eq!(
+            run(&["append", s(&rec), "Alice", "all", "speak", "serious", draft]).0,
+            0
+        );
+        let (code, msg) = run(&["append", s(&rec), "Bob", "Alice", kind, "-", "Yes!", after]);
+        assert_eq!(code, 0, "{msg}");
+        assert_eq!(run(&["script", s(&rec), s(&out)]).0, 0);
+        std::fs::read_to_string(out).unwrap()
+    };
+    // early overlap: the middle of the first piece is the cut, the rest follows
+    assert_eq!(
+        script("early", "overlap", "two three"),
+        "Alice: [serious] one two three four five six\nBob: [overlap] Yes!\nAlice: [serious] seven eight nine ten\n"
+    );
+    // late overlap: the turn is split so that the second piece has its middle at the cut
+    assert_eq!(
+        script("late", "overlap", "eight"),
+        "Alice: [serious] one two three four five six\nAlice: [serious] seven eight nine ten\nBob: [overlap] Yes!\n"
+    );
+    // an interrupted turn loses what would have been said after the cut piece
+    assert_eq!(
+        script("cut", "interrupt", "three"),
+        "Alice: [serious] one two three four five six\nBob: [interrupt] Yes!\n"
+    );
 }
 
 // covers: REQ-154
@@ -316,6 +440,7 @@ fn script_is_written_with_the_guide_rules_and_passes_the_app_parser() {
         "interrupt",
         "-",
         "Let me stop you there.",
+        "Thanks for",
     ]);
     run(&[
         "append",
@@ -325,6 +450,7 @@ fn script_is_written_with_the_guide_rules_and_passes_the_app_parser() {
         "overlap",
         "excited",
         "Yes, I agree!",
+        "Let me stop",
     ]);
     let out = tmp.path().join("episodes/ep.txt");
     assert_eq!(run(&["script", r, s(&out)]).0, 0);

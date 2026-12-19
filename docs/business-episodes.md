@@ -17,8 +17,8 @@ The owner's tool for writing a first draft of an episode script before it is rec
 
 1. The host opens the episode, introduces the topic and asks another actor to speak. The host also moderates by interrupting.
 2. Each actor searches the web on the topic, in the way its personality suggests (a technical, logical actor looks for figures from authoritative sources), before and during the discussion.
-3. Actors speak in turn, one sentence at a time. Every sentence goes through the documenter, which writes who spoke, to whom, and every interruption, and passes the sentence on to all the other actors.
-4. An actor may answer a question, give an opinion, or interrupt another actor. This always goes through the documenter.
+3. Actors speak as long or as briefly as they like. Before a turn is recorded, the others see it and may cut into it (interrupt or talk over it) or ask to add something; the speaker decides whether to give way or to talk on.
+4. The documenter only carries words between the actors: it never tells them what to say or how long to speak. Every sentence goes through it.
 5. When the length is reached, the host moderates the end: final questions, then the announcement of the end.
 6. All actors stop. The documenter writes the episode in the script format and saves it in `podcast_secret_files/episodes/`, under a file name that summarises the topic.
 
@@ -30,7 +30,7 @@ No voice is rendered by the generator. Voices are chosen and rendered in the app
 - REQ-150 (implemented): The actors are read only from `*.actor.md` files in `podcast_secret_files/`. The first actor named is the host; the host opens the episode, introduces the topic, asks another actor to speak and may interrupt to moderate.
 - REQ-151 (implemented): Each actor keeps its own separate context from the start to the end of the episode. No actor is stopped before the episode ends. Limit: checked only by assertions on the command and actor definition files (ADR-090); the live run (actors continued with SendMessage, context growth) is not verified and is the owner's acceptance.
 - REQ-152 (implemented): Before and during the discussion each actor may run web searches on the topic, chosen by its personality; a technical, logical actor uses authoritative sources. Search queries contain topic terms only, never personal details from the actor files. Limit: checked only by assertions on the command and actor definition files (ADR-090); live searches are the owner's acceptance.
-- REQ-153 (implemented): Speech goes one sentence per turn. The documenter records speaker, addressee and every interruption, and passes each sentence to all actors. Actors do not message each other directly.
+- REQ-153 (implemented): Turns have any length. The other actors see each turn before it is recorded and may cut into it (interrupt or overlap) or offer something to add; the speaker decides how to take it. The documenter records speaker, addressee and every cut-in with its place, and passes what was heard to all actors. Actors do not message each other directly. (Changed in 0.7.2, owner's request.)
 - REQ-154 (implemented): The documenter ends the discussion when the length is reached (estimate: 130 words per minute, within 10%). Then the host moderates the closing: final questions, then the announcement of the end.
 - REQ-155 (implemented): The episode is saved as a script in one of the formats of the script guide, in `podcast_secret_files/episodes/`, under a file name that summarises the topic. Actor names match the actor files, and overlap, interruption and emotion marks are the ones the script guide allows. Without a named format the script is plain text (D98).
 - REQ-156 (implemented): Actor files, the discussion record and the episode stay in the git-ignored folder. They are sent only to the model calls and the web searches of the episode itself.
@@ -58,6 +58,8 @@ No voice is rendered by the generator. Voices are chosen and rendered in the app
 ## Risks and known limitations
 
 - Length in words is an estimate; the real spoken length is known only after encoding.
+- The app starts an interruption or overlap at the middle of the turn before, so the script splits a turn that was cut into; a cut very close to the start or the end of a split may land a word early.
+- Every turn is shown to each listener before it is recorded, so an episode costs more messages than in 0.7.1.
 - A long episode with several long-lived actors fills their context; the length of an episode may be limited by that.
 - Cost per episode is not measured yet.
 - Quality (natural discussion, correct facts) is judged by the owner reading the script.

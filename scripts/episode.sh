@@ -8,9 +8,11 @@
 #   inputs <minutes> <actors-dir> <topic> <actor>...   check the request; prints host=<Name>
 #   actors <actors-dir> <actor>...                     check the actors; prints host=<Name>
 #   slug <dir> <topic>                                 free file-name stem for the topic
-#   append <record> <speaker> <to> <kind> <emotion> <sentence>   record one turn; prints n=<turn>
-#          kind: speak | interrupt | overlap | close; emotion: a script-guide tag or -
-#   words <record>                                     words spoken so far
+#   append <record> <speaker> <to> <kind> <emotion> <text> [after]   record one turn; prints n=<turn>
+#          kind: speak | interrupt | overlap | close; emotion: a script-guide tag or -; any length
+#          after (interrupt and overlap only): words of the previous turn where the cut-in comes
+#   words <record>                                     words heard so far
+#   tally <record>                                     turns, words and cut-ins of each actor
 #   status <record> <minutes>                          continue | wrap | force-close
 #   script <record> <out-file>                         write the plain-text script (never overwrites)
 #   check-script <script> <actors-dir>                 check the script against the script guide
@@ -20,11 +22,10 @@
 set -u
 
 WORDS_PER_MINUTE=130
-MAX_SENTENCE_WORDS=60
 TAGS="neutral cheerful serious sad angry surprised tender questioning excited whispered laughing"
 NAME_RE='^[A-Za-z][A-Za-z0-9_-]*$'
 
-usage() { sed -n '5,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '5,20p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 refuse() { echo "refused: $*" >&2; exit 1; }
 is_tag() { case " $TAGS " in *" $1 "*) return 0 ;; esac; return 1; }
 valid_name() {
@@ -70,36 +71,77 @@ cmd_slug() {
   echo "$slug"
 }
 
+# Number of words of $1 up to the end of the first place where the words of $2 appear (0: nowhere).
+# Case and punctuation are ignored.
+anchor_words() {
+  T="$1" A="$2" awk 'BEGIN {
+    n = split(ENVIRON["T"], t, " "); m = split(ENVIRON["A"], a, " ")
+    for (i = 1; i <= n; i++) { x = tolower(t[i]); gsub(/[[:punct:]]/, "", x); t[i] = x }
+    for (i = 1; i <= m; i++) { x = tolower(a[i]); gsub(/[[:punct:]]/, "", x); a[i] = x }
+    for (i = 1; m > 0 && i + m - 1 <= n; i++) {
+      for (j = 1; j <= m && t[i + j - 1] == a[j]; j++) ;
+      if (j > m) { print i + m - 1; exit }
+    }
+    print 0
+  }'
+}
+
 cmd_append() {
-  [ $# -eq 6 ] || usage
-  local rec="$1" who="$2" to="$3" kind="$4" emo="$5" text="$6"
+  [ $# -eq 6 ] || [ $# -eq 7 ] || usage
+  local rec="$1" who="$2" to="$3" kind="$4" emo="$5" text="$6" after="${7:-}"
   valid_name "$who" || refuse "speaker '$who': not a valid actor name"
   [ "$to" = all ] || valid_name "$to" || refuse "addressee '$to': an actor name or all"
   case "$kind" in speak | interrupt | overlap | close) ;; *) refuse "kind '$kind': speak, interrupt, overlap or close" ;; esac
   [ "$emo" = - ] || is_tag "${emo,,}" || refuse "emotion '$emo': one of $TAGS, or -"
   case "$text" in *$'\n'* | *$'\t'* | *'['* | *']'*) refuse "sentence: one line, no tab and no square brackets" ;; esac
-  local n; n=$(printf '%s' "$text" | wc -w)
-  [ "$n" -ge 1 ] || refuse "sentence: it is empty"
-  [ "$n" -le "$MAX_SENTENCE_WORDS" ] || refuse "sentence: $n words, at most $MAX_SENTENCE_WORDS: say it in a shorter sentence"
-  mkdir -p "$(dirname "$rec")"
-  local turn=1
+  [ "$(printf '%s' "$text" | wc -w)" -ge 1 ] || refuse "sentence: it is empty"
+  local turn=1 at=""
   [ ! -f "$rec" ] || turn=$(( $(grep -c '^[0-9]' "$rec") + 1 ))
   if [ "$kind" = interrupt ] || [ "$kind" = overlap ]; then
     [ "$turn" -gt 1 ] || refuse "the first turn cannot $kind anything"
+    [ -n "$after" ] || refuse "after: say after which words of the previous turn the $kind comes"
+    local prev_who prev_kind prev_text
+    IFS=$'\t' read -r prev_who prev_kind prev_text < <(tail -n 1 "$rec" | awk -F'\t' -v OFS='\t' '{ print $2, $4, $6 }')
+    [ "${prev_who,,}" != "${who,,}" ] || refuse "$who cannot $kind their own turn"
+    [ "$prev_kind" != overlap ] || refuse "an overlap cannot be cut into: record this as speak"
+    at=$(anchor_words "$prev_text" "$after")
+    [ "$at" -ge 1 ] || refuse "after: '$after' is not in the previous turn"
+    [ "$at" -lt "$(printf '%s' "$prev_text" | wc -w)" ] || refuse "after: the cut-in must come before the last word"
+  elif [ -n "$after" ]; then
+    refuse "after: only an interrupt or an overlap has it"
   fi
-  if [ "$kind" = interrupt ] && [ -f "$rec" ]; then
-    # an actor interrupts at most once in 4 turns (ADR-088)
-    tail -n 3 "$rec" | awk -F'\t' -v w="${who,,}" 'tolower($2) == w && $4 == "interrupt" { f = 1 } END { exit !f }' \
-      && refuse "$who interrupted in the last 3 turns"
-  fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$turn" "$who" "$to" "$kind" "${emo,,}" "$text" >>"$rec"
+  mkdir -p "$(dirname "$rec")"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$turn" "$who" "$to" "$kind" "${emo,,}" "$text" "$at" >>"$rec"
   echo "n=$turn"
+}
+
+# One line per turn: speaker, words heard, kind. An interrupted turn is heard up to the cut.
+heard() {
+  awk -F'\t' '/^[0-9]/ {
+      n++; who[n] = $2; kind[n] = $4; count[n] = split($6, w, " ")
+      if ($4 == "interrupt" && $7 != "") count[n - 1] = $7
+    }
+    END { for (i = 1; i <= n; i++) print who[i] "\t" count[i] "\t" kind[i] }' "$1"
 }
 
 cmd_words() {
   [ $# -eq 1 ] || usage
   [ -f "$1" ] || { echo 0; return; }
-  awk -F'\t' '/^[0-9]/ { n += split($6, w, " ") } END { print n + 0 }' "$1"
+  heard "$1" | awk -F'\t' '{ n += $2 } END { print n + 0 }'
+}
+
+cmd_tally() {
+  [ $# -eq 1 ] || usage
+  [ -s "$1" ] || refuse "record '$1': it is empty or missing"
+  heard "$1" | awk -F'\t' '
+      !($1 in turns) { order[++names] = $1 }
+      { turns[$1]++; words[$1] += $2 }
+      $3 == "interrupt" { made[$1]++; cut[last]++ }
+      $3 == "overlap" { over[$1]++; talked[last]++ }
+      { last = $1 }
+      END { for (i = 1; i <= names; i++) { a = order[i]
+        printf "%s turns=%d words=%d interrupted_others=%d was_interrupted=%d overlapped_others=%d was_overlapped=%d\n",
+          a, turns[a], words[a], made[a], cut[a], over[a], talked[a] } }'
 }
 
 cmd_status() {
@@ -113,16 +155,39 @@ cmd_status() {
   echo "$state words=$words target=$target"
 }
 
+# The app starts an overlapping or interrupting turn at the middle of the turn before it. So a turn
+# that was cut into is split: the last piece before the cut-in has its middle where the cut-in comes.
+# An interrupted turn loses what follows that piece; an overlapped one says it afterwards.
 cmd_script() {
   [ $# -eq 2 ] || usage
   [ -s "$1" ] || refuse "record '$1': it is empty or missing"
   [ ! -e "$2" ] || refuse "'$2' exists: an episode is never overwritten"
   mkdir -p "$(dirname "$2")"
-  awk -F'\t' '/^[0-9]/ {
-      line = $2 ": "
-      if ($1 > 1 && ($4 == "interrupt" || $4 == "overlap")) line = line "[" $4 "] "
-      if ($5 != "-" && $5 != "") line = line "[" $5 "] "
-      print line $6
+  awk -F'\t' '
+    function piece(from, to,    i, s) { for (i = from; i <= to; i++) s = s (s == "" ? "" : " ") w[i]; return s }
+    function say(r, from, to, first,    line) {
+      line = who[r] ": "
+      if (first && r > 1 && (kind[r] == "interrupt" || kind[r] == "overlap")) line = line "[" kind[r] "] "
+      if (emo[r] != "-" && emo[r] != "") line = line "[" emo[r] "] "
+      print line piece(from, to)
+    }
+    /^[0-9]/ { r++; who[r] = $2; kind[r] = $4; emo[r] = $5; text[r] = $6; at[r] = $7 }
+    END {
+      for (i = 1; i <= r; i++) {
+        n = split(text[i], w, " "); k = (i < r) ? at[i + 1] + 0 : 0; rest = ""
+        if (k == 0) say(i, 1, n, 1)
+        else {
+          s = 2 * k - n; if (s < 0) s = 0
+          e = 2 * k - s
+          # no scrap of one or two words before the piece: the cut comes a word early instead
+          if (s > 0 && s < 3) { s = 0; e = n }
+          if (s > 0) say(i, 1, s, 1)
+          say(i, s + 1, e, s == 0)
+          if (kind[i + 1] == "overlap" && e < n) rest = piece(e + 1, n)
+        }
+        if (held != "") { print held; held = "" }
+        if (rest != "") held = who[i] ": " ((emo[i] != "-" && emo[i] != "") ? "[" emo[i] "] " : "") rest
+      }
     }' "$1" >"$2"
   echo "$2"
 }
@@ -170,6 +235,7 @@ case "$sub" in
   slug) cmd_slug "$@" ;;
   append) cmd_append "$@" ;;
   words) cmd_words "$@" ;;
+  tally) cmd_tally "$@" ;;
   status) cmd_status "$@" ;;
   script) cmd_script "$@" ;;
   check-script) cmd_check_script "$@" ;;

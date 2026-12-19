@@ -2947,7 +2947,7 @@ dependencies = [
 
 [[package]]
 name = "podcast_generator"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "apple-native-keyring-store",
  "axum",

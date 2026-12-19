@@ -31,7 +31,7 @@ template .claude/agents/analyst.md dcbf2f85ccf56087
 template .claude/agents/documenter.md 515712b6bacfe3ac
 template .claude/agents/principal-engineer.md 61191e5da72ba9f7
 template .claude/commands/release.md 299793875d96e0ba
-template docs/workflow.md 7af78917136e3cdb
+template docs/workflow.md 194d223f139ea0a8
 template .github/workflows/build.yml ca66172a8dd9434f
 template scripts/code-map.sh ceaf6c441e328d6b
 template scripts/collect-release.sh 04e31c11bf8883e2

@@ -1,8 +1,8 @@
 # Voice Podcast
 
-![version](https://img.shields.io/badge/version-0.7.1-blue)
+![version](https://img.shields.io/badge/version-0.7.2-blue)
 ![build](https://github.com/andrealorenzani/podcast_generator/actions/workflows/build.yml/badge.svg)
-![coverage](https://img.shields.io/badge/coverage-92.1%25-green)
+![coverage](https://img.shields.io/badge/coverage-92.2%25-green)
 ![rust](https://img.shields.io/badge/rust-1.100%2B-orange)
 ![licence](https://img.shields.io/badge/licence-GPL--3.0-blue)
 ![eframe](https://img.shields.io/badge/eframe-0.38.0-blue)

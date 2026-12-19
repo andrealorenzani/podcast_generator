@@ -29,7 +29,7 @@ How AI agents build this project: who does what, which commands exist, which rul
 | `/clone-workflow <dir>` | `.claude/skills/clone-workflow/SKILL.md` | Exports the workflow to another directory (see **Cloning the workflow**). |
 | `/analysis <question>` | `.claude/commands/analysis.md` | Asks the read-only Analyst (haiku; `Read`, `Glob`, `Grep` only) to answer a question about the project from all the documents and the code. Nothing is written by the agent or by the command. |
 | `/release [name]` | `.claude/commands/release.md` | Releases the **current** version (below). |
-| `/generate-episode <minutes> <actors> <topic>` | `.claude/commands/generate-episode.md` | Owner's generator, **outside the app** (not a feature of `podcast_generator`, not cloned): a loop of actor agents writes a podcast script from the actor files in `podcast_secret_files/`, with the helper `scripts/episode.sh`. Not part of the feature pipeline. |
+| `/generate-episode <minutes> <actors> <topic>` | `.claude/commands/generate-episode.md` | Owner's generator, **outside the app** (not a feature of `podcast_generator`, not cloned): a loop of actor agents writes a podcast script, as a free conversation (turns of any length; listeners see each turn first and may cut in or offer a reply; the speaker decides; the main session only carries the words), from the actor files in `podcast_secret_files/`, with the helper `scripts/episode.sh`. Not part of the feature pipeline. |
 
 ### `/add-feature` pipeline
 ```
@@ -165,3 +165,4 @@ Never cloned: sources, `Cargo.*`, `README.md`, release snapshots, sub-documents,
 - 2026-12-11 — agents are denied reading the stored Vast.ai key and the system keyring; the repository address is filled in; `.claude/settings.json` is now a template in the clone
 - 2026-12-11 — the docs check ignores git-ignored sub-documents (local-only files such as the provider comparison)
 - 2026-12-18 — `/generate-episode`, its actor agent and `scripts/episode.sh` added as an owner's tool outside the app; the clone manifest skips them
+- 2026-12-19 — `/generate-episode` made conversational: no turn length limit, listeners cut in or add before a turn is recorded and the speaker decides, no instructions from the loop to the actors
