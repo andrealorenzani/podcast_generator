@@ -34,8 +34,8 @@
 - docs/business-editor.md § Actors — L60-67 (8 lines)
 - docs/business-editor.md § Rendering an episode on the laptop — L68-81 (14 lines)
 - docs/business-editor.md § Disclosure — L82-85 (4 lines)
-- docs/business-editor.md § Requirements — L86-127 (42 lines; REQ-040..053, 060..065, 070..079, 096..098, 132..134 implemented except 134; REQ-143, 144, 145, 134 implemented 0.6.1)
-- docs/business-editor.md § Known limits — L128-132 (5 lines; 0.6.1 emotion bullet L132)
+- docs/business-editor.md § Requirements — L86-128 (43 lines; REQ-040..053, 060..065, 070..079, 096..098, 132..134 implemented except 134; REQ-143, 144, 145, 134 implemented 0.6.1; REQ-157 implemented 0.7.1)
+- docs/business-editor.md § Known limits — L129-133 (5 lines; 0.6.1 emotion bullet L133)
 - docs/business-episodes.md § Episode generator (0.7.0) — L1-4 (4 lines)
 - docs/business-episodes.md § Purpose and users — L5-9 (5 lines)
 - docs/business-episodes.md § Inputs — L10-15 (6 lines)
@@ -73,7 +73,8 @@ Line ranges refreshed by hand at the 0.7.0 PLAN (counted with grep and Read); th
 - REQ-143, 144 (implemented 0.6.1): emotion tags in the script (143), their rendering (144; limit: text-described voices do not change audio yet, R30). REQ-145 (implemented 0.6.1): AI-generated script section of the script guide. docs/business-editor.md.
 - REQ-146, 147 (implemented 0.6.1): portable voice folder incl. per-style reference clips (146), owner-only folder and no encryption (147). REQ-148 (implemented 0.6.1): training material guide. docs/business-voices.md.
 - REQ-149..156 (implemented 0.7.0): episode generator inputs (149), actors and host (150), separate contexts (151, limit: assertions on command and actor files only, ADR-090), personal web searches with topic-only queries (152, same limit), one sentence per turn through the documenter (153), length and closing (154), saved script (155), private folder (156). docs/business-episodes.md. Live run not verified (owner's acceptance).
-- Numbering gaps (REQ-009, 017-019, 054-059, 066-069) are unused; never reuse an ID. Next free ID: REQ-157.
+- REQ-157 (implemented 0.7.1): standard edit actions in the episode text editor (cut, copy, paste, select all, delete, undo, redo; shortcuts and right-click menu). docs/business-editor.md.
+- Numbering gaps (REQ-009, 017-019, 054-059, 066-069) are unused; never reuse an ID. Next free ID: REQ-158.
 
 ## Decisions (with reasons)
 - D1..D66: see the history (0.1.0-0.4.0 decisions; key ones: D2/D21 no live paid steps; D19 questions in the app; D26/D47/D48/D51 storage and waiting time; D54 native UI; D60-D64 provider risks; D66 no 0.4.0 planned wording left).
@@ -90,6 +91,8 @@ Line ranges refreshed by hand at the 0.7.0 PLAN (counted with grep and Read); th
 - D95 (PM, 0.7.0 PLAN, [MINOR]): length estimate 130 words per minute of speech, tolerance 10%; the rate is a default the owner may tune. Real length is known only after encoding.
 - D96 (PM, 0.7.0 PLAN, [MINOR]): language Italian or English (REQ-008); the prompt sets it; default is the prompt's language; another language is refused (REQ-149).
 - D97 (PM, 0.7.0 PLAN, [MINOR]): actors run on the cheapest model available to the command; no cost cap in 0.7.0; owner watches cost (R33).
+- D100 (PM, 0.7.1 PLAN, [MINOR]): "any common action on text" = cut, copy, paste, select all, delete, undo, redo, with the usual shortcuts and a right-click menu with the same actions (REQ-157). Default chosen because the owner's words are open; the owner may name other actions at review.
+- D101 (PM, 0.7.1 PLAN, [MINOR]): pasted text is plain text. Pasting does not add formatting; the format detection, underlining and autosave treat it as typed text.
 - D98 (PM, 0.7.0 PLAN, [MINOR]; extended 0.7.0 STATUS): the script is plain text (`Name:` lines) whatever format the prompt names; the owner converts it in the app.
 - D99 (PM, 0.7.0 PLAN, [MINOR]): the discussion record is kept beside the episode file as a tab-separated file. Resume after a crash is not in 0.7.0 (future work).
 - 0.7.0 STATUS (engineer's deviations, [MINOR]): length accepted 1..180 minutes (sanity bound, owner may change); helper script check stricter than the app (unknown actor refused, any square bracket refused); helper accepts an `overlap` kind.
@@ -108,6 +111,8 @@ Line ranges refreshed by hand at the 0.7.0 PLAN (counted with grep and Read); th
 - AI-based speech enhancement for the takes (0.6.0: owner asked for filters only).
 - Encrypting the voice folder in 0.6.1 (D88; owner asked for "secure", the default is owner-only permissions).
 - Rendering audio from the episode generator (0.7.0: the app renders; D93).
+- Rich text formatting (bold, colours) in the episode editor (0.7.1: the text is plain; the format is set by the turn syntax, D101).
+- Drag and drop of text into the editor (0.7.1, [MINOR] default: not in scope; copy and paste cover the need).
 
 ## Risks (product)
 - R1 Voice quality not proven until listening (owner acceptance).
@@ -142,6 +147,7 @@ Line ranges refreshed by hand at the 0.7.0 PLAN (counted with grep and Read); th
 ## Open questions
 - None [SEVERE]. 0.6.1 PLAN took defaults D87..D91 ([MINOR]); for the owner's review: D88 (encryption) and R30.
 - 0.7.0 PLAN took defaults D93..D99 ([MINOR]) for: words per minute (D95), language (D96), cheapest model and no cost cap (D97), default format (D98). The owner may change any of them at review.
+- 0.7.1 PLAN took defaults D100, D101 ([MINOR]): the standard edit actions and the right-click menu; plain-text paste. No [SEVERE] question. Owner check: paste and copy work on his laptop (open, after 0.7.1 STATUS; roadmap item).
 
 ## Future work (postponed or for owner acceptance)
 - Chatterbox fallback (licence and Italian quality first).
@@ -170,4 +176,6 @@ Line ranges refreshed by hand at the 0.7.0 PLAN (counted with grep and Read); th
 - 0.6.1 STATUS: implemented REQ-134, 141..148 (each with a `// covers:` test; guides tested in tests/guides.rs and src/text/tests.rs). REQ-144 limit stated, not claimed done for text-described voices (R30, ADR-083 in architecture). D92 stands.
 - 0.6.1 PLAN: REQ-141..148 planned; REQ-134 back to planned (D90). Decisions D87..D91 ([MINOR]).
 - 0.7.0 PLAN: REQ-149..156 planned (docs/business-episodes.md); decisions D93..D99 ([MINOR]); risks R32..R35. Next free ID: REQ-157. Changed: docs/business.md, docs/business-episodes.md (new), ai-docs/business.md.
+- 0.7.1 PLAN: REQ-157 planned (docs/business-editor.md); decisions D100, D101 ([MINOR]). Next free ID: REQ-158. Changed: docs/business-editor.md, ai-docs/business.md.
 - 0.7.0 STATUS: implemented REQ-149..156 (tests/episodes.rs; 151 and 152 checked by assertions on command and actor files, ADR-090; live run not verified). D98 extended; length 1..180; tab-separated record. Changed: docs/business-episodes.md, docs/business.md, ai-docs/business.md.
+- 0.7.1 STATUS: implemented REQ-157 (each `covers: REQ-157` test in src/ui/tests.rs and src/ui/edit_actions.rs, reported by the engineer). Marked in docs/business-editor.md. Engineer's deviations, accepted as [MINOR]: BSL-1.0 licence allowed in deny.toml (two Windows-only clipboard libraries); the app restores the selection when the right-click menu is used; Cut, Copy and Delete greyed out with nothing selected (D100). Owner check on the laptop (copy, paste, shortcuts) still open. Changed: docs/business-editor.md, ai-docs/business.md.

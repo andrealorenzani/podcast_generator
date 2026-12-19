@@ -27,6 +27,7 @@ Back to the [architecture overview](architecture.md). Requirements: REQ-001 (nat
 - A multi-line `TextEdit`; a layouter colours each actor's name and text in the actor's colour, marks diagnostic lines and the overlap and interruption marks (0.3.0).
 - Parsing and diagnostics come from `text` only; the layouter caches the coloured paragraph by its text hash, so typing relays out only the changed paragraph.
 - Target: keystroke to paint under 16 ms for 1,000 turns (measured by the owner; see [quality](architecture-quality.md)).
+- Standard text actions (cut, copy, paste, select all, delete, undo, redo; shortcuts and right-click menu) are designed in [editor](architecture-editor.md) (0.7.1, planned).
 
 ## Script as a markdown document (0.4.0)
 

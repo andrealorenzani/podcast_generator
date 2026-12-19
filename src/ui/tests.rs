@@ -1088,3 +1088,284 @@ fn train_click_starts_search_in_the_background_and_the_form_follows() {
     frame(&mut r.studio);
     assert_eq!(r.studio.offers_seen, r.studio.app.offers.version());
 }
+
+// The text actions (REQ-157). The clipboard is the window's: headless, a copy shows as a
+// command of the frame and a paste as a request that the test answers with the event.
+
+/// One frame with the given input.
+fn frame_with(studio: &mut Studio, events: Vec<egui::Event>) -> egui::FullOutput {
+    let ctx = studio.ctx.clone();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 900.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| studio.draw(ui));
+    output.textures_delta.clear();
+    output
+}
+
+fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn click(at: egui::Pos2, button: egui::PointerButton) -> [Vec<egui::Event>; 2] {
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    [
+        vec![egui::Event::PointerMoved(at), press(true)],
+        vec![press(false)],
+    ]
+}
+
+/// Where a label was painted.
+fn painted(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+    fn find(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().find_map(|s| find(s, label)),
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        }
+    }
+    output.shapes.iter().find_map(|c| find(&c.shape, label))
+}
+
+fn copied(output: &egui::FullOutput) -> Option<String> {
+    output
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+}
+
+fn asks_to_paste(output: &egui::FullOutput) -> bool {
+    output
+        .viewport_output
+        .values()
+        .any(|v| v.commands.contains(&egui::ViewportCommand::RequestPaste))
+}
+
+/// Where the text starting with `first` is painted.
+fn line_at(output: &egui::FullOutput, first: &str) -> egui::Pos2 {
+    output
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with(first) => Some(t.pos),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// The window with the text in the editor and the cursor in it, and the place of its
+/// first line.
+fn editing_at(text: &str) -> (Rig, egui::Pos2) {
+    let mut r = rig();
+    r.studio.edit.text = text.into();
+    r.studio.edit.read(&r.studio.app);
+    let output = frame_with(&mut r.studio, Vec::new());
+    let line = line_at(&output, text.split('\n').next().unwrap());
+    for events in click(line + egui::vec2(2.0, 5.0), egui::PointerButton::Primary) {
+        frame_with(&mut r.studio, events);
+    }
+    (r, line)
+}
+
+fn editing(text: &str) -> Rig {
+    editing_at(text).0
+}
+
+fn select_all(r: &mut Rig) {
+    frame_with(
+        &mut r.studio,
+        vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
+    );
+}
+
+const TWO_LINES: &str = "Anna: Ciao.\nBruno: Salve.\n";
+
+// covers: REQ-157
+#[test]
+fn copy_and_cut_put_the_selection_in_the_copy_output() {
+    let mut r = editing(TWO_LINES);
+    select_all(&mut r);
+    let output = frame_with(&mut r.studio, vec![egui::Event::Copy]);
+    assert_eq!(copied(&output).as_deref(), Some(TWO_LINES));
+    assert_eq!(r.studio.edit.text, TWO_LINES);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let output = frame_with(
+            &mut r.studio,
+            vec![key(egui::Key::Insert, egui::Modifiers::CTRL)],
+        );
+        assert_eq!(copied(&output).as_deref(), Some(TWO_LINES));
+    }
+    let output = frame_with(&mut r.studio, vec![egui::Event::Cut]);
+    assert_eq!(copied(&output).as_deref(), Some(TWO_LINES));
+    assert_eq!(r.studio.edit.text, "");
+}
+
+// covers: REQ-157
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn shift_insert_asks_the_window_for_the_clipboard() {
+    let mut r = editing(TWO_LINES);
+    let output = frame_with(
+        &mut r.studio,
+        vec![key(egui::Key::Insert, egui::Modifiers::SHIFT)],
+    );
+    assert!(asks_to_paste(&output));
+    assert_eq!(r.studio.edit.text, TWO_LINES);
+}
+
+// covers: REQ-157, REQ-041
+#[test]
+fn paste_inserts_plain_text_and_it_is_read_and_saved() {
+    let mut r = editing("x");
+    r.studio.actor_form = Some(super::home::ActorForm {
+        name: "Anna".into(),
+        description: "a calm adult".into(),
+        ..Default::default()
+    });
+    r.studio.save_actor();
+    select_all(&mut r);
+    let pasted = "Anna: [cheerful] Hello\n";
+    frame_with(&mut r.studio, vec![egui::Event::Paste(pasted.into())]);
+    assert_eq!(r.studio.edit.text, pasted);
+    assert!(r.studio.edit.pending());
+    r.studio.edit.read(&r.studio.app);
+    assert!(r.studio.edit.summary().iter().any(|l| l == "1 turns"));
+    r.studio.finish();
+    let id = r.studio.edit.id.unwrap();
+    assert_eq!(r.studio.app.episode_text(id).unwrap().text, pasted);
+}
+
+// covers: REQ-157, REQ-043
+#[test]
+fn pasted_unknown_actor_is_underlined_as_typed() {
+    let mut r = editing("x");
+    select_all(&mut r);
+    frame_with(
+        &mut r.studio,
+        vec![egui::Event::Paste("Nobody: hello\n".into())],
+    );
+    r.studio.edit.read(&r.studio.app);
+    assert!(r.studio.edit.lines[0].problem.is_some());
+}
+
+// covers: REQ-157
+#[test]
+fn select_all_and_delete_clear_the_text() {
+    let mut r = editing(TWO_LINES);
+    select_all(&mut r);
+    frame_with(
+        &mut r.studio,
+        vec![key(egui::Key::Delete, egui::Modifiers::NONE)],
+    );
+    assert_eq!(r.studio.edit.text, "");
+}
+
+// covers: REQ-157
+#[test]
+fn undo_and_redo_restore_the_text_after_a_paste() {
+    let mut r = editing(TWO_LINES);
+    select_all(&mut r);
+    frame_with(&mut r.studio, vec![egui::Event::Paste("new".into())]);
+    assert_eq!(r.studio.edit.text, "new");
+    frame_with(
+        &mut r.studio,
+        vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+    );
+    assert_eq!(r.studio.edit.text, TWO_LINES);
+    frame_with(
+        &mut r.studio,
+        vec![key(egui::Key::Y, egui::Modifiers::COMMAND)],
+    );
+    assert_eq!(r.studio.edit.text, "new");
+}
+
+/// Right click on the first line (at `line`), then a click on the entry of the menu;
+/// returns the frame that ran it.
+fn choose_in_menu(r: &mut Rig, line: egui::Pos2, entry: &str) -> egui::FullOutput {
+    let at = line + egui::vec2(20.0, 5.0);
+    for events in click(at, egui::PointerButton::Secondary) {
+        frame_with(&mut r.studio, events);
+    }
+    frame_with(&mut r.studio, Vec::new());
+    let output = frame_with(&mut r.studio, Vec::new());
+    let target = painted(&output, entry).unwrap().center();
+    for events in click(target, egui::PointerButton::Primary) {
+        frame_with(&mut r.studio, events);
+    }
+    frame_with(&mut r.studio, Vec::new())
+}
+
+// covers: REQ-157
+#[test]
+fn context_menu_runs_the_same_actions() {
+    let (mut r, line) = editing_at(TWO_LINES);
+    // Paste with the cursor only: the window is asked, its answer goes into the editor.
+    let output = choose_in_menu(&mut r, line, "Paste");
+    assert!(asks_to_paste(&output));
+    frame_with(&mut r.studio, vec![egui::Event::Paste("Z".into())]);
+    assert!(r.studio.edit.text.contains('Z'), "focus was not given back");
+    // A right click inside the selection keeps it.
+    select_all(&mut r);
+    let selected = r.studio.edit.text.clone();
+    let output = choose_in_menu(&mut r, line, "Copy");
+    assert_eq!(copied(&output).as_deref(), Some(selected.as_str()));
+    assert_eq!(r.studio.edit.text, selected);
+    // Paste from the menu replaces what is selected.
+    select_all(&mut r);
+    let output = choose_in_menu(&mut r, line, "Paste");
+    assert!(asks_to_paste(&output));
+    frame_with(&mut r.studio, vec![egui::Event::Paste("Q".into())]);
+    assert_eq!(r.studio.edit.text, "Q");
+    // Cut, undo, redo, select all and delete from the menu, on a fresh editor (the
+    // toolkit groups quick changes into one undo step).
+    let (mut r, line) = editing_at(TWO_LINES);
+    let selected = TWO_LINES.to_string();
+    select_all(&mut r);
+    let output = choose_in_menu(&mut r, line, "Cut");
+    assert_eq!(copied(&output).as_deref(), Some(selected.as_str()));
+    assert_eq!(r.studio.edit.text, "");
+    choose_in_menu(&mut r, line, "Undo");
+    assert_eq!(r.studio.edit.text, selected);
+    choose_in_menu(&mut r, line, "Redo");
+    assert_eq!(r.studio.edit.text, "");
+    choose_in_menu(&mut r, line, "Undo");
+    choose_in_menu(&mut r, line, "Select all");
+    frame_with(&mut r.studio, Vec::new());
+    choose_in_menu(&mut r, line, "Delete");
+    assert_eq!(r.studio.edit.text, "");
+}
+
+// covers: REQ-157
+#[test]
+fn clipboard_feature_is_enabled_in_cargo_toml() {
+    // Without it the window has no clipboard: paste gets nothing and cut loses the text.
+    let manifest = include_str!("../../Cargo.toml");
+    let eframe = manifest
+        .lines()
+        .find(|l| l.starts_with("eframe = "))
+        .unwrap();
+    assert!(eframe.contains("\"clipboard\""), "{eframe}");
+}

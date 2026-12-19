@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.1 — 2026-12-19 15:15 +0000
+
+### Added
+- Copy, paste and cut in the episode editor work, with the usual keyboard shortcuts, Shift+Insert for paste and Ctrl+Insert for copy, and a right-click menu with the same actions (REQ-157); the right-click menu keeps the selection.
+- Business scope: standard text actions in the episode text editor (cut, copy, paste, select all, delete, undo and redo, with the usual shortcuts and a right-click menu; pasted text is plain text), REQ-157 (implemented); the details are in `docs/business-editor.md`.
+
+### Changed
+- Cut, Copy and Delete are greyed out in the right-click menu when nothing is selected.
+- Architecture: the design of the episode editor's standard text actions in `docs/architecture-editor.md` (built): the root cause of copy and paste not working was the missing `clipboard` feature of eframe, now enabled; the Insert-key shortcuts, the right-click menu and plain-text paste are added.
+- Dependencies: the `deny.toml` licence list allows BSL-1.0 (permissive, Boost Software Licence) for two Windows-only clipboard libraries pulled in by the `clipboard` feature; the owner approved it.
+
+### Fixed
+- Copy and paste did nothing in the episode editor: the window's toolkit had no clipboard access, because the `clipboard` feature of eframe was not enabled.
+
 ## 0.7.0 — 2026-12-18 01:02 +0000
 
 ### Added

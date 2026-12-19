@@ -1,6 +1,6 @@
 # Voice Podcast
 
-![version](https://img.shields.io/badge/version-0.7.0-blue)
+![version](https://img.shields.io/badge/version-0.7.1-blue)
 ![build](https://github.com/andrealorenzani/podcast_generator/actions/workflows/build.yml/badge.svg)
 ![coverage](https://img.shields.io/badge/coverage-92.1%25-green)
 ![rust](https://img.shields.io/badge/rust-1.100%2B-orange)
@@ -110,9 +110,9 @@ menu) and `--help` for all of them.
 
 ## Latest changes
 
+- **0.7.1** — copy, paste and cut work in the episode text editor, with Ctrl and Shift+Insert shortcuts and a right-click menu; Cut, Copy and Delete are greyed out when nothing is selected.
 - **0.6.1** — the script takes emotion tags (`[cheerful]`, `[sad]` and nine more) on each turn; a table of contents, a script guide and a training guide are added to the documentation; a trained voice is kept in a folder that can be used outside the app and is readable only by its owner.
 - **0.6.0** — every take is cleaned before training with filters only (no machine-learning model), and the take as recorded is kept beside the cleaned copy; a Settings switch turns the cleaning off; silent takes are rejected, and clipped or too-quiet takes are reported; the provider lists load in the background when Train a voice model is clicked, refresh on every Send to a provider, and each provider shows its own error.
-- **0.5.0** — training data is kept per voice in a training-data folder and training can be resumed after the app was closed; the recording step is redesigned (one sentence at a time, progress bars, a level meter, a histogram, and a collapsed "Record externally" section); the microphone list shows input devices only; voices can be renamed and deleted; the provider form has dropdowns with defaults; Check costs shows the cost and the forecast time; Save text, with the text rewritten when the format changes. Back up the `voice-podcast/` folder before the first start of 0.5.0, because takes move once to the new folder.
 
 Older changes: [changelog](docs/changelog.md) and the release notes in [releases](releases/).
 
@@ -137,6 +137,8 @@ Older changes: [changelog](docs/changelog.md) and the release notes in [releases
 - Voices trained before 0.6.1 have no per-style reference clips, so their emotion tags use the default voice.
 - The memory use of a trained voice next to its checkpoint, and the cloning from clips of 3 to 10 seconds, are not yet verified on the live system.
 - The remote render path has not been run on a real machine.
+- Pasted text in the episode editor has no size limit; a very large paste can slow the editor.
+- After a right click, the selection highlight is not drawn while the menu has focus; the selection itself is kept.
 - The trained voice folder is not encrypted; it is readable only by its owner on Linux.
 
 ## Documentation

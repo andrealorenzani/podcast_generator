@@ -18,6 +18,8 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # The Windows clipboard crates that the window library uses (clipboard-win).
+    "BSL-1.0",
     "ISC",
     "Zlib",
     "MPL-2.0",

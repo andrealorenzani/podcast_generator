@@ -7,6 +7,7 @@
 //! Quick local work (reading the text, saving) is done in the frame; anything that may
 //! wait for the network or a big file runs through [`task::Tasks`].
 
+mod edit_actions;
 mod editor;
 mod encode;
 mod home;

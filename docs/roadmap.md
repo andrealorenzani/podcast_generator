@@ -16,6 +16,11 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Remote render on a real machine** — the remote render path has not been run on a real machine yet (source: 0.6.1, known limitation).
 - **Encryption of the voice folder** — the trained voice folder is kept unencrypted at rest, readable only by its owner (source: 0.6.1, REQ-147).
 - **Background offer search on other providers** — live search on a provider other than Vast.ai needs the owner's approval and rate limits (source: 0.6.0, REQ-115 and D81, risk R29).
+- **Rich text formatting in the episode editor** — bold, colours and other formats are out of scope; the text stays plain and the format is set by the turn syntax (source: 0.7.1, business decision D101).
+- **Drag and drop in the episode editor** — moving text by dragging is out of scope for the standard text actions (source: 0.7.1, business scope of REQ-157).
+- **Owner check of the editor actions** — the owner checks on his laptop copy and paste with another program, Ctrl+Insert and Shift+Insert, the right-click menu, and undo after a format change (source: 0.7.1, owner check of REQ-157).
+- **Selection highlight after a right click** — the highlight is not drawn while the right-click menu has focus; the selection itself is kept (source: 0.7.1, known limitation).
+- **Size cap for pasted text in the episode editor** — a very large paste (tens of MB) can freeze the editor; no cap is set in 0.7.1, the limit is a product choice (source: 0.7.1, architecture risk R-X5).
 
 - **Chatterbox Multilingual fallback** — a second local speech model, used only if Qwen3-TTS does not satisfy the owner; its licence (MIT) and Italian quality must be checked first (source: 0.1.0, rejected-model fallback, not built).
 - **Several users, accounts, online publishing and podcast hosting** — out of scope for 0.1.0 (source: 0.1.0, out of scope).
@@ -102,6 +107,8 @@ Improvements and known limits for future versions, grouped by area. Each item na
 - **Owner acceptance after 0.6.0** — the owner listens to the cleaned takes against the raw ones (see Live check of cleaned takes) and tunes the loudness window; one live offer search on a provider other than Vast.ai, with the owner's approval (see Background offer search on other providers); a check that no instance is left (source: 0.6.0, owner acceptance plan).
 
 - **Owner acceptance of the emotion tag by listening** — the owner listens to tagged turns on a trained voice and judges the emotional style (source: 0.6.1, business R30).
+
+- **Keyring crate version** — `Cargo.toml` says `keyring-core` 1.0.0 while `Cargo.lock` and ADR-048 use 1.1.0; align the requirement and the record with the locked version (source: 0.7.1, dependency check).
 
 ## Packaging
 

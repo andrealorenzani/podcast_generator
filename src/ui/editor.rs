@@ -14,6 +14,7 @@ use egui::{Color32, FontId, Stroke, TextBuffer};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::edit_actions::{self, EditAction};
 use super::util::{actor_colour, duration, items, num, text};
 use super::{Pick, Studio};
 use crate::app::App;
@@ -50,6 +51,11 @@ pub struct Edit {
     /// Where to put the cursor after the text was changed by the program (UTF-16 units
     /// are converted to characters).
     pub cursor: Option<usize>,
+    /// Chosen in the right-click menu, run before the text box is drawn next.
+    pub action: Option<EditAction>,
+    /// What was selected when the menu was opened: the text box forgets it while the
+    /// focus is in the menu.
+    menu_selection: Option<egui::text::CCursorRange>,
 }
 
 fn language_code(language: &str) -> Language {
@@ -552,6 +558,20 @@ impl Studio {
         let mut layouter =
             |ui: &egui::Ui, buf: &dyn TextBuffer, wrap: f32| layout(ui, &lines, buf.as_str(), wrap);
         let cursor = self.edit.cursor.take();
+        if ui.memory(|m| m.has_focus(id)) {
+            edit_actions::handle_insert_keys(ui.ctx(), id);
+        }
+        if let Some(action) = self.edit.action.take() {
+            if let Some(range) = self.edit.menu_selection
+                && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+            {
+                state.cursor.set_char_range(Some(range));
+                state.store(ui.ctx(), id);
+            }
+            edit_actions::run(ui.ctx(), action, id);
+        }
+        // A right click would move the cursor and lose what was selected.
+        let before = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range());
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -565,6 +585,31 @@ impl Studio {
                 if output.response.changed() {
                     self.edit.touch();
                 }
+                let mut selection = output.cursor_range;
+                if let Some(before) = before
+                    && let Some(pointer) = output.response.interact_pointer_pos()
+                    && ui.input(|i| {
+                        i.pointer.button_down(egui::PointerButton::Secondary)
+                            || i.pointer.button_released(egui::PointerButton::Secondary)
+                    })
+                {
+                    let at = output.galley.cursor_from_pos(pointer - output.galley_pos);
+                    // After an undo the cursor stays too: moving it would drop the redo.
+                    let redo = output
+                        .state
+                        .undoer()
+                        .has_redo(&(before, self.edit.text.clone()));
+                    if redo || edit_actions::keeps_selection(before, at.index.0) {
+                        let mut state = output.state.clone();
+                        state.cursor.set_char_range(Some(before));
+                        state.store(ui.ctx(), id);
+                        selection = Some(before);
+                    }
+                }
+                if output.response.secondary_clicked() {
+                    self.edit.menu_selection = selection;
+                }
+                self.draw_text_menu(&output.response);
                 if let Some(at) = cursor {
                     let mut state = output.state.clone();
                     state
@@ -576,6 +621,25 @@ impl Studio {
                     ui.memory_mut(|m| m.request_focus(id));
                 }
             });
+    }
+
+    /// The right-click menu of the text box.
+    fn draw_text_menu(&mut self, response: &egui::Response) {
+        let selected = self.edit.menu_selection.is_some_and(|r| !r.is_empty());
+        response.context_menu(|ui| {
+            for action in EditAction::ALL {
+                let button = egui::Button::new(action.label())
+                    .shortcut_text(action.shortcut(cfg!(target_os = "macos")));
+                if ui
+                    .add_enabled(selected || !action.needs_selection(), button)
+                    .clicked()
+                {
+                    self.edit.action = Some(action);
+                    ui.ctx().request_repaint();
+                    ui.close();
+                }
+            }
+        });
     }
 
     fn draw_actor_bar(&mut self, ui: &mut egui::Ui) {

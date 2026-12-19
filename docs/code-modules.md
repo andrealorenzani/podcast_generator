@@ -12,7 +12,7 @@ work; anything that waits for the network or a big file runs on a worker thread
 | Module | Does |
 |--------|------|
 | `launch` | command-line options, one running copy per data folder, wiring, the window launcher |
-| `ui` | the window: `editor` (text with a colour per actor, Save text, format change), `home` (actors), `voices` (tabs, voice list, saved voices), `record` (the recording step: bar, style row, sentence panel, Record externally), `training` (one line of options, hover texts, Check costs), `rent` (dropdowns filled from offers, Check costs result, offers, price, risk), `encode`, `jobs` (rented machines, costs), `settings`, `task` (work off the window thread) |
+| `ui` | the window: `editor` (text with a colour per actor, Save text, format change, right-click menu), `edit_actions` (cut, copy, paste, undo and the others), `home` (actors), `voices` (tabs, voice list, saved voices), `record` (the recording step: bar, style row, sentence panel, Record externally), `training` (one line of options, hover texts, Check costs), `rent` (dropdowns filled from offers, Check costs result, offers, price, risk), `encode`, `jobs` (rented machines, costs), `settings`, `task` (work off the window thread) |
 | `providers` | the GPU providers: the capability table, a shared HTTP client, and the adapters `gpuai`, `runpod`, `packetai` |
 | `app` | use cases: `episodes` (encoding, Save text, reformat), `voices` (recording step, rename, takes without a voice, script download), `cloud` (offers, Check costs, quotes, rented jobs), `offers` (the offer board: one slot per provider, background searches), `instances` (rented machines, catch-up, costs) |
 | `choices` | the dropdowns of a rental form: provider fields from the offers, the app's own lists, the best default (the last rental if it still fits, else the cheapest) |
@@ -124,6 +124,16 @@ work; anything that waits for the network or a big file runs on a worker thread
   it asks the provider (on a worker thread, never the window thread). A 429 is read in
   `providers/http.rs` and `vast.rs`: `Retry-After` up to 30 s is waited, more fails as
   `Error::RateLimited`. The window re-reads shown lists when `Board::version()` changes.
+
+## Text actions in the editor (0.7.1)
+
+The text box does cut, copy, paste, select all, delete, undo and redo itself; `eframe`
+needs its `clipboard` feature, or the window has no clipboard at all. `ui::edit_actions`
+holds the list of actions of the right-click menu and runs them by sending the text box
+the same events the keys send. It also maps Ctrl+Insert and Shift+Insert on Linux and
+macOS (Windows does it in the toolkit). A text box that loses the focus to the menu
+forgets its selection, so `Edit` keeps it from the right click and puts it back first. A
+right click inside the selection, or after an undo, does not move the cursor.
 
 ## Emotion tags and the voice folder (0.6.1)
 

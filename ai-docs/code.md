@@ -11,8 +11,9 @@
 - docs/code-modules.md § Layers — L3-9 (7 lines)
 - docs/code-modules.md § Modules — L10-35 (26 lines)
 - docs/code-modules.md § Main patterns — L36-127 (92 lines)
-- docs/code-modules.md § Emotion tags and the voice folder (0.6.1) — L128-135 (8 lines)
-- docs/code-modules.md § No server — L136-141 (6 lines)
+- docs/code-modules.md § Text actions in the editor (0.7.1) — L128-137 (10 lines)
+- docs/code-modules.md § Emotion tags and the voice folder (0.6.1) — L138-145 (8 lines)
+- docs/code-modules.md § No server — L146-151 (6 lines)
 
 ## Module map (src/)
 
@@ -26,6 +27,8 @@
 - choices.rs: Choice<T>{options, default, source Provider|App, read_only "provider decides: ..."}, Choices, best_offer(offers, last_rental), build(offers, keyed, rental, best). cost.rs: forecast(Work{setup,work,download,upload_bytes,basis}, offer, disk, model_gb) -> Forecast{hours, low/high (0.7/1.5), parts, cost(_low/_high), basis}. settings.rs: Config.training_speed {gpu, hours_per_epoch} (+ legacy training_hours_per_epoch read-only fallback, cleared by remember_speed), last_rental (set in App::confirm). app/cloud.rs: CostCheck, check_costs_training/render (offers read-only, zero creates), Offers.choices. text/render.rs: render(turns, format), reformat(text, from, to, actors). app/voices.rs: StepView, Histogram, TrainingDataView, recording_step (repairs names, bar, next), take_histogram, rename_voice, delete_recording_voice, delete_takes, start_again, download_script (open_script removed). app/episodes.rs: reformat_text, save_text_file (write_atomic). ui/record.rs: recording step (bar painter, style buttons with neon outline, histogram widget, Record externally). ui.rs Pick::{DownloadScript, SaveText} use the save dialog.
 - 0.6.0: audio/clean.rs (HighPass, ProfileBuilder -> NoiseProfile, Gate, trim_plan, gain_for, clean_file(raw,out,free)->CleanReport{verdict Ok/Clipped/TooQuiet/Silent/NoPause,...}; side files `.clean.part`/`.clean.tmp`; constants one block, CLEAN_VERSION 1; realfft direct dep). recording.rs: Take.clean Option<CleanRecord>, clean_name, training_path (copy if present), clean_take (updates takes.json under the module LIST lock). App::request_clean/clean_queued (queue Mutex, Kind::Clean job drains it; refused submit is fine), take_files diff after import. settings Config.clean_takes (manual Default = true), SettingsChange.clean_takes. app/offers.rs Board/Run/ProviderLine (pure, `Instant` injected), App.offers, start_offer_search/spawn_search/start_training_search/renew_training_offers/renew_render_offers/provider_lines, cloud.rs search -> provider_offers (cache 600 s, same OfferFilter) , Offers.providers, CostCheck.providers. Error::RateLimited{name,seconds} from providers/http.rs retry_after (+ vast.rs). ui: settings checkbox, record.rs clean_reason, rent.rs provider_notes/Panel::refresh_offers/providers, Studio::follow_offers (offers_seen), home.rs Train click -> start_training_search, show_*_offers renew first. testkit: FakeCloud set_search_delay/fail_search_of/searches, Kinded wrapper per ProviderKind, servers::throttled/Reply.retry_after.
 - testkit.rs (+ testkit/cloud.rs FakeCloud + FakeVastServer on axum, testkit/servers.rs: FakeServer on std TcpListener, fakes gpuai()/runpod()/packetai() keyed `good-key`).
+
+- 0.7.1: ui/edit_actions.rs (EditAction, insert_key_action(key, modifiers, windows), handle_insert_keys, run — must be called before the TextEdit is drawn, keeps_selection); ui/editor.rs draw_text_box/draw_text_menu, Edit.action + Edit.menu_selection. Test map REQ-157: ui/edit_actions.rs tests, ui/tests.rs (copy_and_cut.., shift_insert.., paste_inserts.., pasted_unknown.., select_all_and_delete.., undo_and_redo.., context_menu.., clipboard_feature_is_enabled..; helpers frame_with, editing_at, choose_in_menu, painted). Status of REQ-157 stays planned until the owner accepts it (PM).
 
 ## Patterns and why
 
@@ -70,6 +73,10 @@ SPDX header; errors via error::{invalid, refused, failed}; messages tell the own
 - Largest files: ui/voices.rs, app/cloud.rs, imports.rs, rental.rs.
 
 ## Gotchas
+
+- egui 0.38 TextEdit collapses its selection on every frame it is not focused (click on a menu), and any pointer button press moves the cursor; egui's redo is dropped by any cursor change (state = cursor + text). Changes within ~1 s are one undo step (headless tests advance 1/60 s per frame).
+- Events pushed after the TextEdit is drawn are lost: queue them and run at the next frame, before it.
+- eframe `clipboard` feature off = stub clipboard (paste empty, cut loses text); guarded by a test reading Cargo.toml. It pulls arboard/smithay-clipboard; clipboard-win is BSL-1.0 (deny.toml).
 
 - rust-version 1.100 = toolchain of the quality gate (ADR-034).
 - eframe 0.38: `App::ui(&mut self, ui, frame)` (not update), `Panel::right/bottom/top`, `ctx.run_ui(RawInput, |ui| ..)`; a headless frame must call `output.textures_delta.clear()` or the drop panics. `egui::Rect` has no Default.

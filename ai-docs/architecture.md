@@ -20,17 +20,17 @@
 - docs/architecture-components.md § Job model — L114-121 (8 lines)
 - docs/architecture-components.md § Start-up — L122-127 (6 lines)
 - docs/architecture-dependencies.md § Dependencies — L1-4 (4 lines)
-- docs/architecture-dependencies.md § Rust crates — L5-65 (61 lines)
-- docs/architecture-dependencies.md § Python packages (laptop environment, locked with hashes) — L66-74 (9 lines)
-- docs/architecture-dependencies.md § Python packages (rented GPU, installed in the pinned image or by hash) — L75-84 (10 lines)
-- docs/architecture-dependencies.md § Models and assets — L85-93 (9 lines)
-- docs/architecture-dependencies.md § Build tools and external programs — L94-101 (8 lines)
-- docs/architecture-dependencies.md § Rejected engines and models — L102-107 (6 lines)
+- docs/architecture-dependencies.md § Rust crates — L5-66 (62 lines)
+- docs/architecture-dependencies.md § Python packages (laptop environment, locked with hashes) — L67-75 (9 lines)
+- docs/architecture-dependencies.md § Python packages (rented GPU, installed in the pinned image or by hash) — L76-85 (10 lines)
+- docs/architecture-dependencies.md § Models and assets — L86-94 (9 lines)
+- docs/architecture-dependencies.md § Build tools and external programs — L95-102 (8 lines)
+- docs/architecture-dependencies.md § Rejected engines and models — L103-108 (6 lines)
 - docs/architecture.md § Architecture — L1-6 (6 lines)
 - docs/architecture.md § Overview — L7-17 (11 lines)
-- docs/architecture.md § Sub-documents — L18-34 (17 lines)
-- docs/architecture.md § Main technical decisions — L35-83 (49 lines)
-- docs/architecture.md § Open points — L84-98 (15 lines)
+- docs/architecture.md § Sub-documents — L18-35 (18 lines)
+- docs/architecture.md § Main technical decisions — L36-84 (49 lines)
+- docs/architecture.md § Open points — L85-99 (15 lines)
 - docs/architecture-episodes.md § Episode generator: design (0.7.0, planned) — L1-12 (12 lines)
 - docs/architecture-episodes.md § Run — L13-26 (14 lines)
 - docs/architecture-episodes.md § Record line format — L27-32 (6 lines)
@@ -74,10 +74,15 @@
 - docs/architecture-ui.md § Choice — L5-11 (7 lines)
 - docs/architecture-ui.md § Structure — L12-18 (7 lines)
 - docs/architecture-ui.md § Threads and updates — L19-24 (6 lines)
-- docs/architecture-ui.md § Dialogue editor — L25-30 (6 lines)
-- docs/architecture-ui.md § Script as a markdown document (0.4.0) — L31-38 (8 lines)
-- docs/architecture-ui.md § Recording, forms and text (0.5.0, planned) — L39-45 (7 lines)
-- docs/architecture-ui.md § Start-up and platform — L46-50 (5 lines)
+- docs/architecture-ui.md § Dialogue editor — L25-31 (7 lines)
+- docs/architecture-ui.md § Script as a markdown document (0.4.0) — L32-39 (8 lines)
+- docs/architecture-ui.md § Recording, forms and text (0.5.0, planned) — L40-46 (7 lines)
+- docs/architecture-ui.md § Start-up and platform — L47-51 (5 lines)
+- docs/architecture-editor.md § Standard text actions in the episode editor (0.7.1, planned) — L1-4 (4 lines)
+- docs/architecture-editor.md § Why the actions did not work — L5-11 (7 lines)
+- docs/architecture-editor.md § Design — L12-30 (19 lines)
+- docs/architecture-editor.md § What the owner checks — L31-34 (4 lines)
+- docs/architecture-editor.md § Consequences — L35-39 (5 lines)
 
 - docs/architecture-voice-folder.md § Voice folder, emotion tags and guides (0.6.1, planned) — L1-4 (4 lines)
 - docs/architecture-voice-folder.md § Portable voice folder (REQ-146) — L5-22 (18 lines)
@@ -86,7 +91,7 @@
 - docs/architecture-voice-folder.md § Guides (REQ-141, REQ-142, REQ-145, REQ-148) — L46-51 (6 lines)
 - docs/architecture-voice-folder.md § Risks — L52-56 (5 lines)
 
-Refresh with `scripts/doc-index.sh <file>` after any change of a managed file (line counts move). The index above was regenerated on 2026-12-17 after the 0.6.1 PLAN (one new sub-document); re-run it after any further edit.
+Refresh with `scripts/doc-index.sh <file>` after any change of a managed file (line counts move). The index above was regenerated on 2026-12-19 after the 0.7.1 PLAN (one new sub-document, docs/architecture-editor.md); re-run it after any further edit.
 
 ## AI sub-documents (same owner)
 - ai-docs/architecture-plan-0.4.0.md — technical plan 0.4.0 (PLAN and REFINE 2026-12-11): decisions T52-T68, ordered steps 1-21 with test names, NFR, risks R-S20..R-S34, owner answers, future work.
@@ -94,6 +99,7 @@ Refresh with `scripts/doc-index.sh <file>` after any change of a managed file (l
 - ai-docs/architecture-plan-0.6.0.md — technical plan 0.6.0 (PLAN 2026-12-11): built-today facts, decisions T81..T91, ADR-075..079 summary, NFR, risks R-S42..R-S49, 11 ordered steps with test names, future work. Human docs: docs/architecture-cleaning.md, docs/architecture-offers.md.
 - ai-docs/architecture-plan-0.6.1.md — technical plan 0.6.1 (PLAN 2026-12-17): components touched, 9 ordered steps with test names (REQ-141..148), quality targets, risks. Decisions ADR-080..084. Human design: docs/architecture-voice-folder.md.
 - ai-docs/architecture-plan-0.7.0.md — technical plan 0.7.0 episode generator (PLAN 2026-12-18): components outside src/, protocol, 7 ordered steps with test names (REQ-149..156), risks R-E1..R-E7. Decisions ADR-085..090. Human design: docs/architecture-episodes.md.
+- ai-docs/architecture-plan-0.7.1.md — technical plan 0.7.1 editor text actions (PLAN 2026-12-19): root cause (clipboard feature off), components (`ui::edit_actions`), 6 ordered steps with test names (REQ-157), risks R-X1..R-X5. Decisions ADR-091..094. Human design: docs/architecture-editor.md.
 - ai-docs/architecture-providers.md — GPU provider facts with sources and dates (2026-12-11), 0.4.0 decision table per provider, and the obligations passed to the product manager (REQ-105, REQ-111, REQ-112 wording per provider). Git-ignored; source of docs/provider-comparison.md (Documenter).
 - ai-docs/architecture-vast-api.md — Vast.ai endpoints, offer fields, estimate formulas, client design, labels and catch-up (L1-end).
 - ai-docs/architecture-vast-storage.md — Vast.ai storage facts 2026-12-11 and the closed decision Q-S (no storage).
@@ -111,7 +117,8 @@ Refresh with `scripts/doc-index.sh <file>` after any change of a managed file (l
 - 0.6.1 (planned): REQ-141, 142, 145, 148 docs only (Documenter; tests of REQ-145 in the Principal Engineer's step 9); REQ-143 text (tag parse); REQ-144 generation (Line.emotion), engine (reference pair or instruction), voices (clip choice), cloud_render (manifest); REQ-146, 147 voices (folder, files list, how-to-load.txt), store (set_mode).
 - 0.6.0 (planned): REQ-135..137 audio::clean, recording (take record), settings (switch), training (clip choice), jobs (Clean kind); REQ-138..140 app::offers, providers (search), ui (dropdowns, Train and Send clicks).
 - 0.7.0 (planned): REQ-149..156 are tools outside `src/` (ADR-085): command, actor agent and `scripts/episode.sh`; tests in `tests/episodes.rs` (no app module).
-- Numbering gaps are unused (business rule). Next free ID: REQ-157 (after the 0.7.0 PLAN).
+- 0.7.1 (planned): REQ-157 ui (`ui::edit_actions` new; `ui::editor` draw_text_box: Insert keys, context menu); Cargo.toml eframe feature `clipboard` (ADR-091). Tests in `src/ui/tests.rs` and `src/ui/edit_actions.rs`.
+- Numbering gaps are unused (business rule). Next free ID: REQ-158 (after the 0.7.1 PLAN).
 
 ## Component map
 ui → app (only). app → jobs, text, actors, recording, voices, settings, cost, rental, imports, providers, secrets. generation → engine (python_env), audio (timeline), text, jobs; imports → audio, engine (transcribe), voices, jobs; training → rental, providers, ssh, cost, voices, audio, jobs, recording (readiness); rental → providers, ssh, cost, jobs; cloud_render → rental, ssh, cost, generation pieces; providers → trait GpuProvider with capability rows; providers/vast (built), providers/runpod, providers/gpuai, providers/packetai (0.4.0); secrets → launch (placement guard); system → Linux: dbus sleep inhibit and launcher entry; macOS/Windows: caffeinate and PowerShell helper; notify-rust, sysinfo, open. CI only: macOS bundle and Windows shortcut (`.github/workflows/build.yml`). Full table: docs/architecture-components.md. No web, no axum, no storage component (ADR-047). 0.5.0 additions: recording::folder (training-data, ADR-068), recording::progress, audio::check histogram, text render/reformat, cost::forecast, app choice model (ADR-069..074); no new dependency edge (app still the only caller of the modules listed). 0.6.0 additions: `audio::clean` (called by `jobs` kind Clean, submitted by `app` only; pure DSP plus streaming driver; reads `recording` WAV files; writes `.clean.wav`), `app::offers` (owns the per-provider slots; calls `providers` search only on its threads; UI reads slots), `training::select_clips` reads the clean copy when present. Edges added: jobs→audio::clean, app→offers, offers→providers, training→audio (read of copy path only). No new crate edge.
@@ -121,7 +128,7 @@ ui → app (only). app → jobs, text, actors, recording, voices, settings, cost
 - Memory: one model at a time; planning budget ≤10 GB peak [estimate]. Takes are streamed (no memory limit on recording length). 0.4.0: window adds ≤150 MB [estimate]; build under the 7 GB limit (R-S27).
 - Recording: no dropped sample in a 2 h session; disk about 144 kB/s per take at 48 kHz 24-bit mono (computed); stop below 5 GB free.
 - Disk: ≥35 GB free before install (REQ-004).
-- Editor parse of 1,000 turns <50 ms; keystroke to paint <16 ms with 1,000 turns [estimate, owner measures; 0.4.0]; save within 1 s of pause.
+- Editor parse of 1,000 turns <50 ms; keystroke to paint <16 ms with 1,000 turns [estimate, owner measures; 0.4.0]; save within 1 s of pause. 0.7.1: a paste uses the same parse budget; no size cap (R-X5).
 - 0.4.0 window: first window <2 s [estimate]; no port opened (test); idle no repaint; running job repaint ≤1 Hz; recording meter 20 Hz.
 - Loudness -16 LUFS; clip 3-15 s; peaks -12..-6 dBFS guidance.
 - 0.3.0 [estimate]: overlap assembly 1 h of episode <30 s; MP3 decode 1 h <60 s; import cap 512 MiB per file; transcript match <1 min CPU per 10 min; 100% downloaded results SHA-256 checked before destroy; worst-case job cost = price x (run-time limit + download window), window 1-24 h, preset 3 h; 0.4.0 GPU.ai: deadline = whole hours of (run-time limit + window).
@@ -131,6 +138,7 @@ ui → app (only). app → jobs, text, actors, recording, voices, settings, cost
 - Coverage ≥85% line, 100% feature (rule 7b).
 
 ## Crate shortlist (latest at 2026-12-11; exact in Cargo.lock)
+0.7.1 changes: eframe feature `clipboard` turned on in Cargo.toml (it was listed since 0.4.0, missing from the file). Adds `smithay-clipboard` 0.7.3 (MIT, MSRV 1.85, Linux only, not in Cargo.lock yet) and compiles `arboard` 3.7.0 (MIT OR Apache-2.0, MSRV 1.71; in Cargo.lock under egui-winit) on macOS and Windows. No other crate; no new licence class.
 0.7.0 changes: none (no crate; the helper uses bash, awk and coreutils; tests use the app's own `text` module).
 0.6.1 changes: none (no crate, no Python package; ADR-081 rejects a keyring-based encryption for 0.6.1).
 0.6.0 changes: `realfft` 3.5.1 (MIT, MSRV 1.61) becomes a direct dependency (already in Cargo.lock through `rubato`; no new crate; ADR-075). Nothing else. 0.5.0 changes: none. cpal 0.18.2 (`DeviceTrait::description()`, `DeviceDirection`, `DeviceType`) for the microphone rule; egui-file-dialog 0.17.0 save mode for Save text and Download script; no crate for forecast, progress, histogram or migration (std only).
@@ -240,6 +248,12 @@ Drift to fix at step 19: Cargo.toml has `keyring-core = "1.0.0"` while ADR-048 a
 - ADR-089 (0.7.0, T108, REQ-154, REQ-155, D95, D98) Length and output: words count speak/interrupt/close sentences without bracket tags; target = minutes x 130; stages continue (<0.90), wrap (>=0.90, host asked to close), force-close (>=1.10). Output is plain text `<slug>.txt` (slug from the topic, <=60 chars, never overwritten: suffix -2, -3); the record `<slug>.record.md` is kept beside it. A named YAML or XML format still gives plain text; the owner converts in the app. Alt: model-written script (rejected: unverifiable). Reason: mechanical, checkable.
 - ADR-090 (0.7.0, T109, REQ-149..156) Test strategy: `tests/episodes.rs` (cfg unix) runs `scripts/episode.sh` on fixtures in `tests/fixtures/episodes/`; `text::parse` checks the script rules against the app; text tests check the rule phrases of the command and the actor agent (accepted check, R35); the owner's live run is the acceptance. Clone: the three files are `skip` (podcast-specific).
 
+## ADRs 0.7.1 (PLAN 2026-12-19; detail and steps in ai-docs/architecture-plan-0.7.1.md)
+- ADR-091 (0.7.1, T110, REQ-157, R-X1) Clipboard: enable eframe feature `clipboard` (`egui-winit/clipboard`); egui's own Cut/Copy/Paste events are the one clipboard path. Root cause found in source (egui-winit 0.38.0 stub clipboard without the feature): paste gets no text, copy does nothing, cut loses the text. Corrects ADR-049, which listed the feature while Cargo.toml did not have it. Alt: `arboard` as a direct dependency with own copy and paste code (rejected: second clipboard path, duplicates egui-winit). Reason: smallest change; the toolkit already does the editing.
+- ADR-092 (0.7.1, T111, REQ-157, R-X2) Insert keys: on Linux and macOS the app maps Ctrl+Insert to copy and Shift+Insert to paste (`ViewportCommand::RequestCopy`/`RequestPaste`, which act on the focused TextEdit); the toolkit does this on Windows only, so `insert_key_action` returns nothing there. Alt: read the clipboard in `app` (rejected, see ADR-091); ignore the Insert keys (rejected: REQ-157). Reason: one path; no double paste.
+- ADR-093 (0.7.1, T112, REQ-157, R-X1) Context menu and shortcuts run one function, `ui::edit_actions::run`, that pushes the events the keyboard produces (Cut/Copy events, RequestPaste, Key events with Command for select all, delete, undo, redo; redo with Shift) after restoring focus to the editor. Alt: the app edits `TextEditState` and the text itself (rejected: copies egui's undo logic and bypasses its undo stack). Reason: menu and keyboard cannot differ; undo stays in the toolkit.
+- ADR-094 (0.7.1, T113, REQ-157, D101, R-X5) Pasted text is plain text (the toolkit gives a `String`; no rich text, no HTML); read, underlined and saved like typed text; no size cap in 0.7.1. Alt: cap at 1 MiB with a message (deferred: product choice, not asked). Reason: D101; the parse path is unchanged.
+
 ## Open items
 - 0.7.0 [verify live, owner; R-E1, R-E2]: SendMessage resume of a spawned actor; messages and cost per episode (the record counts them).
 - 0.6.1 [verify by listening, owner; R30]: audible effect of each emotion tag with the style reference (ADR-083); fallback = default reference for all styles (owner decision). [verify live, owner]: Qwen3-TTS voice cloning with 3-10 s style clips.
@@ -254,8 +268,11 @@ Drift to fix at step 19: Cargo.toml has `keyring-core = "1.0.0"` while ADR-048 a
 - Speed fallback: C runtime cannot load fine-tuned voices yet (ADR-005).
 - Closed: Q-S (owner, 0.3.0) answered 2026-12-11 → ADR-047. 0.4.0 Q1-Q4 answered 2026-12-11 → ADR-063..066.
 - Obligations for the product manager (REQ-105, REQ-111, REQ-112 wording per provider): ai-docs/architecture-providers.md § Obligations passed to the product manager.
+- 0.7.1 [verify by owner on laptop, R-X3, R-X4]: paste and copy with another program; Insert keys on his desktop; undo after a paste and after a format change.
+- 0.7.1 [verify in the Principal Engineer's step 4 (headless)]: egui 0.38 `RequestPaste` reaches the focused editor after a context-menu click (R-X1).
 
 ## Status
+- 0.7.1 PLAN (2026-12-19, target version 0.7.1): plan ai-docs/architecture-plan-0.7.1.md; ADR-091..094; docs/architecture-editor.md (new); docs/architecture.md, -ui.md, -dependencies.md updated. Root cause of the reported failure: `clipboard` feature of eframe missing from Cargo.toml (checked in egui-winit 0.38.0 source). No owner question. Drift found: ADR-049 and docs/architecture-dependencies.md said `clipboard` was on.
 - 0.7.0 PLAN (2026-12-18, target version 0.7.0): plan ai-docs/architecture-plan-0.7.0.md; ADR-085..090; docs/architecture-episodes.md (new); docs/architecture.md updated. Owner's answer: /add-feature (not /change-workflow). No owner question; no new crate; no change in src/.
 - 0.6.1 PLAN (2026-12-17, target version 0.6.1): plan ai-docs/architecture-plan-0.6.1.md; ADR-080..084; docs/architecture-voice-folder.md (new); docs/architecture.md, -components.md, -security.md updated. No question for the owner: the product manager's defaults D87..D91 kept; no new crate.
 - 0.1.0 built and committed (plan: ai-docs/architecture-plan-0.1.0.md).
